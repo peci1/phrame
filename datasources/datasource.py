@@ -3,10 +3,23 @@ __author__ = 'Martin Pecka'
 
 class Datasource:
 
-    def __init__(self):
-        pass
+    def __init__(self, debug=False):
+        self._debug = debug
+
+    def __enter__(self):
+        self._connect()
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        self._disconnect()
 
     def get_folder_tree(self):
+        raise NotImplementedError()
+
+    def _connect(self):
+        raise NotImplementedError()
+
+    def _disconnect(self):
         raise NotImplementedError()
 
 

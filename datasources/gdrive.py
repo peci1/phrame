@@ -34,10 +34,13 @@ class GoogleDriveDatasource(Datasource):
         self._service = None
         self._debug = debug
 
-    def connect(self):
+    def _connect(self):
         credentials = self._get_credentials()
         http = credentials.authorize(httplib2.Http())
         self._service = discovery.build('drive', 'v3', http=http)
+
+    def _disconnect(self):
+        pass
 
     def get_folder_tree(self):
         page_token = None

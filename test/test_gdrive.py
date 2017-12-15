@@ -4,10 +4,8 @@ __author__ = 'Martin Pecka'
 
 from datasources.gdrive import GoogleDriveDatasource
 
-client = GoogleDriveDatasource(debug=True)
+with GoogleDriveDatasource(debug=True) as client:
+    tree = client.get_folder_tree()
 
-client.connect()
-tree = client.get_folder_tree()
-
-print('DirectoryNode: ' + tree.name)
-print(tree)
+    print('DirectoryNode: ' + tree.name)
+    print(tree)
