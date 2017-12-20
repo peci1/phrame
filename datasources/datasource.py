@@ -1,3 +1,5 @@
+from datasources.watchlist import WatchList
+
 __author__ = 'Martin Pecka'
 
 
@@ -11,7 +13,10 @@ class Datasource:
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb):
-        self._disconnect()
+        try:
+            self._disconnect()
+        except:
+            pass
 
     def get_folder_tree(self):
         raise NotImplementedError()
@@ -20,6 +25,10 @@ class Datasource:
         raise NotImplementedError()
 
     def _disconnect(self):
+        raise NotImplementedError()
+
+    def watch(self, watch_list):
+        assert isinstance(watch_list, WatchList)
         raise NotImplementedError()
 
 
@@ -43,6 +52,9 @@ class DirectoryNode:
     @property
     def parent_id(self):
         return self._parent_ids[0] if self._parent_ids is not None and len(self._parent_ids) > 0 else None
+
+    def __hash__(self):
+        return hash(self.id)
 
     def add_child(self, child):
         assert isinstance(child, DirectoryNode)
