@@ -5,13 +5,13 @@ if [ "$EUID" -ne 0 ]; then
     exit
 fi
 
+pushd /home/pi/apps/phrame 1>/dev/null
+
 DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 
 version=$(cat $DIR/version)
 new_version=$((version+1))
 echo $new_version | su -c "tee $DIR/version" pi
-
-echo $#
 
 if [[ $# -gt 0 ]]; then
     msg="$1"
@@ -33,3 +33,5 @@ export -f deploy
 deploy /etc "$msg"
 su -c "deploy /home/pi \"$msg\"" pi
 su -c "deploy /home/pi/apps/phrame \"$msg\"" pi
+
+popd 1>/dev/null
