@@ -7,11 +7,9 @@ fi
 
 pushd /home/pi/apps/phrame 1>/dev/null
 
-DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
-
-version=$(cat $DIR/version)
+version=$(cat updater/version)
 new_version=$((version+1))
-echo $new_version | su -c "tee $DIR/version" pi
+echo $new_version | su -c "tee updater/version" pi
 
 if [[ $# -gt 0 ]]; then
     msg="$1"
