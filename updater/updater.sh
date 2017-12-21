@@ -16,6 +16,7 @@ su -c "$DIR/updater-as-user.sh" pi
 version_after=$(cat "$DIR/version")
 
 if (( "$version_before" < "$version_after" )); then
+    echo "Updating from version $version_before to $version_after"
     for file in $DIR/updater/update_scripts/*; do
         if (( "$(cat \"$file\")" > "$version_before" )); then
             "$file"
