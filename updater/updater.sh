@@ -7,8 +7,18 @@ fi
 
 DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 
+version_before=$(cat "$DIR/version")
+
 "$DIR/updater-as-root.sh"
 su -c "$DIR/updater-as-user.sh" pi
 "$DIR/updater-as-root-after-user.sh"
 
+version_after=$(cat "$DIR/version")
 
+if (( "$version_before" < "$version_after" )); then
+    for file in $DIR/updater/update_scripts/*; do
+        if (( "$(cat \"$file\")" > "$version_before" )); then
+            "$file"
+        fi
+    done
+fi
