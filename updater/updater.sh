@@ -20,9 +20,7 @@ echo "New version: $version_after"
 if (( "$version_before" < "$version_after" )); then
     echo "Updating from version $version_before to $version_after"
     for file in $DIR/update_scripts/*; do
-        echo $file
-        echo "$(basename \"$file\")"
-        if (( "$(basename \"$file\")" > "$version_before" )); then
+        if (( "$(basename "$file")" > "$version_before" )); then
             "$file"
         fi
     done
