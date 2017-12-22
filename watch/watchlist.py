@@ -5,6 +5,8 @@ __author__ = 'Martin Pecka'
 
 class WatchList:
     def __init__(self, watched_nodes, excluded_nodes=list()):
+        if not isinstance(watched_nodes, list):
+            watched_nodes = [watched_nodes]
         for node in watched_nodes + excluded_nodes:
             assert isinstance(node, DirectoryNode)
         self._excluded_nodes = set(excluded_nodes)

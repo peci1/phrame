@@ -29,13 +29,12 @@ class Datasource:
         raise NotImplementedError()
 
 
-class DirectoryNode:
+class Node:
     def __init__(self, id, name, parent_ids):
         self._id = id
         self._name = name
         self._parent_ids = parent_ids
 
-        self.children = dict()
         self.parent = None
 
     @property
@@ -53,17 +52,33 @@ class DirectoryNode:
     def __hash__(self):
         return hash(self.id)
 
-    def add_child(self, child):
-        assert isinstance(child, DirectoryNode)
-        self.children[child.id] = child
-        child.parent = self
-
     def __str__(self):
         return self._to_string()
 
     def _to_string(self, level=0):
-        result = ""
+        raise NotImplementedError()
+
+
+class FileNode(Node):
+
+    def _to_string(self, level=0):
+        return (' ' * level) + self.name
+
+
+class DirectoryNode(Node):
+
+    def __init__(self, id, name, parent_ids):
+        super().__init__(id, name, parent_ids)
+
+        self.children = dict()
+
+    def add_child(self, child):
+        assert isinstance(child, Node)
+        self.children[child.id] = child
+        child.parent = self
+
+    def _to_string(self, level=0):
+        result = (' ' * level) + self.name
         for child in self.children.values():
-            result += (' ' * level) + child.name + "\n"
-            result += child._to_string(level + 1)
+            result += "\n" + child._to_string(level + 1)
         return result

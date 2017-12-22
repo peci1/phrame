@@ -1,14 +1,20 @@
-import os
-import re
-
-from datasources.watchlist import WatchList
+from watch.watchlist import WatchList
 
 __author__ = 'Martin Pecka'
 
-from datasources.filesystem_datasource import FilesystemDatasource
+from datasources.filesystem_datasource import FilesystemDatasource, FilesystemDirectoryNode
+import watch.event
 
-import inotify.adapters
+import inotify
 import inotify.constants
+
+from distutils.version import LooseVersion
+if LooseVersion(inotify.__version__) > LooseVersion("0.2.8"):
+    import inotify.adapters
+    trees = inotify.adapters
+else:
+    import inotify_bugfix.trees
+    trees = inotify_bugfix.trees
 
 
 class LocalFilesystemDatasource(FilesystemDatasource):
@@ -31,8 +37,16 @@ class LocalFilesystemDatasource(FilesystemDatasource):
 
     def watch(self, watch_list):
         assert isinstance(watch_list, WatchList)
-        paths = [node.id.encode() for node in watch_list.get_watched_nodes(recursive=False)]
-        self._inotify = inotify.adapters.InotifyTrees(paths, mask=inotify.constants.IN_MODIFY | inotify.constants.IN_CREATE | inotify.constants.IN_DELETE)
+        paths = [node.id for node in watch_list.get_watched_nodes(recursive=False)]
+        self._inotify = trees.InotifyTrees(paths, mask=inotify.constants.IN_MODIFY | inotify.constants.IN_CREATE | inotify.constants.IN_DELETE)
 
         for event in self._inotify.event_gen():
-            yield event
+            if event is not None:
+                (header, type_names, watch_path, filename) = event
+                node = FilesystemDirectoryNode({"path": watch_path, "name": filename})
+                if header.mask & inotify.constants.IN_CREATE:
+                    yield watch.event.CreatedEvent(node)
+                if header.mask & inotify.constants.IN_MODIFY:
+                    yield watch.event.ModifiedEvent(node)
+                if header.mask & inotify.constants.IN_DELETE:
+                    yield watch.event.DeletedEvent(node)

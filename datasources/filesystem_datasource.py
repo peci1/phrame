@@ -21,12 +21,7 @@ class FilesystemDatasource(Datasource):
         self._nodes.clear()
         top = self._get_dir()
 
-        class ObjectView:
-            def __init__(self, values):
-                self.__dict__ = values
-
-        top_dir_entry = ObjectView({'name': '.', 'path': top})
-        top_dir_node = FilesystemDirectoryNode(top_dir_entry)
+        top_dir_node = FilesystemDirectoryNode({'name': '.', 'path': top})
         self._nodes[top_dir_node.id] = top_dir_node
 
         to_walk = list(os.scandir(top))
@@ -57,6 +52,14 @@ class FilesystemDatasource(Datasource):
 
 class FilesystemDirectoryNode(DirectoryNode):
     def __init__(self, dir_entry, parent_node_id=None):
-        super().__init__(dir_entry.path,
-                         dir_entry.name,
+        if isinstance(dir_entry, os.DirEntry):
+            path = dir_entry.path
+            name = dir_entry.name
+        elif isinstance(dir_entry, dict):
+            path = dir_entry["path"]
+            name = dir_entry["name"]
+        else:
+            raise RuntimeError("Constructor expects either a DirEntry or dict")
+        super().__init__(path,
+                         name,
                          [parent_node_id] if parent_node_id is not None else [])
