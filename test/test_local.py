@@ -4,7 +4,7 @@ __author__ = 'Martin Pecka'
 
 from datasources.local_filesystem import LocalFilesystemDatasource
 
-with LocalFilesystemDatasource("/home/pi", debug=True) as source:
+with LocalFilesystemDatasource(".", debug=True) as source:
     tree = source.get_folder_tree()
 
     print('DirectoryNode: ' + tree.name)

@@ -13,8 +13,8 @@ import inotify.constants
 
 class LocalFilesystemDatasource(FilesystemDatasource):
 
-    def __init__(self, dir, debug=False):
-        super().__init__(debug=debug)
+    def __init__(self, dir, hidden_files=False, debug=False):
+        super().__init__(hidden_files=hidden_files, debug=debug)
 
         self._dir = dir
 

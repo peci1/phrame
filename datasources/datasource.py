@@ -1,5 +1,3 @@
-from datasources.watchlist import WatchList
-
 __author__ = 'Martin Pecka'
 
 
@@ -28,7 +26,6 @@ class Datasource:
         raise NotImplementedError()
 
     def watch(self, watch_list):
-        assert isinstance(watch_list, WatchList)
         raise NotImplementedError()
 
 

@@ -7,8 +7,10 @@ from datasources.datasource import Datasource, DirectoryNode
 
 class FilesystemDatasource(Datasource):
 
-    def __init__(self, debug=False):
+    def __init__(self, hidden_files=False, debug=False):
         super().__init__(debug=debug)
+
+        self._hidden_files = hidden_files
 
         self._nodes = dict()
 
@@ -32,11 +34,15 @@ class FilesystemDatasource(Datasource):
             dir_entry = to_walk.pop()
             if not dir_entry.is_dir():
                 continue
+            if not self._hidden_files and dir_entry.name.startswith("."):
+                continue
 
             try:
                 to_walk = to_walk + list(os.scandir(dir_entry.path))
             except FileNotFoundError:
                 # probably a dead symlink
+                pass
+            except PermissionError:
                 pass
 
             parent_id = dir_entry.path[0:len(dir_entry.path)-len(dir_entry.name)-len(os.path.sep)]
