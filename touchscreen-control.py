@@ -28,7 +28,7 @@ def on_tap_start(pos):
         elif pos[0] > 800:
             rpc.next()
         elif 400 < pos[0] < 600:
-            rpc.toggleplay()
+            rpc.toggle_play()
     except:
         pass
 
