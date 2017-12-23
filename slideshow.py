@@ -18,6 +18,8 @@ class Slideshow:
         for dir in dirs:
             self.add_dir(dir)
 
+        self.delay_steps = [2, 5, 15, 60, 300, 3600]
+
         self.rpc = RpcServer(self)
         self._advance_timer = RepeatingTimer(1, self._advance, start_paused=True)
         self._advance_timer.start()
@@ -94,6 +96,23 @@ class Slideshow:
     def set_delay(self, delay):
         self.delay = delay
         self._advance_timer.set_interval(delay)
+
+    def toggle_sequential_random(self):
+        if self.sequential_order:
+            self.set_random()
+        else:
+            self.set_sequential()
+
+    def toggle_delay(self):
+        try:
+            delay_index = self.delay_steps.index(self.delay)
+            self.set_delay(self.delay_steps[(delay_index + 1) % len(self.delay_steps)])
+        except ValueError:
+            self.set_delay(self.delay_steps[0])
+        # TODO UI?
+
+    def toggle_connection_info(self):
+        pass  # TODO
 
 
 if __name__ == '__main__':

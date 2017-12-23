@@ -60,7 +60,7 @@ class RpcClient:
     def pause(self):
         self.proxy.pause()
 
-    def toggleplay(self):
+    def toggle_play(self):
         self.proxy.toggleplay()
 
     def next(self):
@@ -71,3 +71,18 @@ class RpcClient:
 
     def random(self):
         self.proxy.random()
+
+    def toggle_connection_info(self):
+        self.proxy.toggle_connection_info()
+
+    def set_sequential(self):
+        self.proxy.set_sequential()
+
+    def set_random(self):
+        self.proxy.set_random()
+
+    def toggle_sequential_random(self):
+        self.proxy.toggle_sequential_random()
+
+    def toggle_delay(self):
+        self.proxy.toggle_delay()
