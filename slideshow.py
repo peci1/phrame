@@ -46,10 +46,12 @@ class Slideshow:
 
     def run(self):
         while True:
-            while True:
+            try:
                 if self.playing and self._advance_timer.is_paused():
                     self.play()
                 time.sleep(1)
+            except:
+                pass
 
     def _advance(self):
         if self.sequential_order:

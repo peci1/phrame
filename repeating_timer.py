@@ -52,3 +52,5 @@ class RepeatingTimer(Thread):
                     # condition.wait() returns False when timeout expired, and True if it has been notified
                     while not self.control_condition.wait(self.interval):
                         self.function(*self.args, **self.kwargs)
+                else:
+                    self.control_condition.wait()
