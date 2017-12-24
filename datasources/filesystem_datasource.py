@@ -2,7 +2,7 @@ import os
 
 __author__ = 'Martin Pecka'
 
-from datasources.datasource import Datasource, DirectoryNode
+from datasources.datasource import Datasource, DirectoryNode, FileNode
 
 
 class FilesystemDatasource(Datasource):
@@ -50,16 +50,27 @@ class FilesystemDatasource(Datasource):
         return top_dir_node
 
 
-class FilesystemDirectoryNode(DirectoryNode):
+class FilesystemFileNode(FileNode):
     def __init__(self, dir_entry, parent_node_id=None):
-        if isinstance(dir_entry, os.DirEntry):
-            path = dir_entry.path
-            name = dir_entry.name
-        elif isinstance(dir_entry, dict):
+        if isinstance(dir_entry, dict):
             path = dir_entry["path"]
             name = dir_entry["name"]
         else:
-            raise RuntimeError("Constructor expects either a DirEntry or dict")
+            path = dir_entry.path
+            name = dir_entry.name
+        super().__init__(path,
+                         name,
+                         [parent_node_id] if parent_node_id is not None else [])
+
+
+class FilesystemDirectoryNode(DirectoryNode):
+    def __init__(self, dir_entry, parent_node_id=None):
+        if isinstance(dir_entry, dict):
+            path = dir_entry["path"]
+            name = dir_entry["name"]
+        else:
+            path = dir_entry.path
+            name = dir_entry.name
         super().__init__(path,
                          name,
                          [parent_node_id] if parent_node_id is not None else [])

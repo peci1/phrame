@@ -1,3 +1,5 @@
+import os
+
 __author__ = 'Martin Pecka'
 
 
@@ -78,7 +80,7 @@ class DirectoryNode(Node):
         child.parent = self
 
     def _to_string(self, level=0):
-        result = (' ' * level) + self.name
+        result = (' ' * level) + self.name + os.path.sep
         for child in self.children.values():
             result += "\n" + child._to_string(level + 1)
         return result
