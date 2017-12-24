@@ -69,7 +69,15 @@ class FIM:
 
     def add_file(self, file, batch=False):
         file = os.path.abspath(file)
-        self._send_command("list 'push' '%s';" % file.encode(), batch)
+        self._send_command("list 'push' '%s';" % file, batch)
+        return self
+
+    def remove_file(self, file=None, batch=False):
+        if file is not None:
+            file = os.path.abspath(file)
+            self._send_command("list 'remove' '%s';" % file, batch)
+        else:
+            self._send_command("list 'remove';", batch)
         return self
 
     def add_dir(self, dir, recursive=False, batch=False):
