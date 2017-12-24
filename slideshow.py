@@ -3,10 +3,14 @@ import os
 import sys
 import time
 import threading
+import tempfile
+
+import signal
 
 from fim_client import FIM
 from rpc import RpcServer
 from repeating_timer import RepeatingTimer
+import connection_info
 
 __author__ = 'Martin Pecka'
 
@@ -29,6 +33,9 @@ class Slideshow:
         self.delay = None
         self.set_delay(delay)
 
+        self.popup_shown = False
+        self._should_exit = False
+
     def __enter__(self):
         self.rpc.__enter__()
         return self
@@ -44,8 +51,11 @@ class Slideshow:
         except:
             pass
 
+    def exit(self):
+        self._should_exit = True
+
     def run(self):
-        while True:
+        while not self._should_exit:
             try:
                 if self.playing and self._advance_timer.is_paused():
                     self.play()
@@ -54,6 +64,9 @@ class Slideshow:
                 pass
 
     def _advance(self):
+        if self.popup_shown:
+            return
+
         if self.sequential_order:
             self.fim.next()
         else:
@@ -63,23 +76,38 @@ class Slideshow:
         self.fim.add_dir(dir, recursive=True)
 
     def next(self):
+        if self.popup_shown:
+            return
+
         self.fim.next()
         self.pause()
 
     def prev(self):
+        if self.popup_shown:
+            return
+
         self.fim.prev()
         self.pause()
 
     def random(self):
+        if self.popup_shown:
+            return
+
         self.fim.random()
 
     def play(self, delay=None):
+        if self.popup_shown:
+            return
+
         if delay is not None:
             self.set_delay(delay)
         self.playing = True
         self._advance_timer.resume()
 
     def pause(self):
+        if self.popup_shown:
+            return
+
         self.playing = False
         self._advance_timer.pause()
 
@@ -114,7 +142,28 @@ class Slideshow:
         # TODO UI?
 
     def toggle_connection_info(self):
-        pass  # TODO
+        # TODO handle case when not connected to wifi
+        if self.popup_shown:
+            self.hide_popup()
+        else:
+            file = tempfile.NamedTemporaryFile(suffix=".png", delete=False)
+            connection_info.get_local_ip_qrcode(file.name)
+            file.close()
+
+            self.show_popup(file.name)
+
+    def show_popup(self, file):
+        if self.popup_shown:
+            print("Popup already shown!")
+
+        self.popup_shown = True
+        self.fim.add_file(file)
+        self.fim.last()
+
+    def hide_popup(self):
+        self.fim.remove_file()
+        self.popup_shown = False
+        self._advance()
 
 
 if __name__ == '__main__':
@@ -122,4 +171,5 @@ if __name__ == '__main__':
     delay = 5 if len(sys.argv) <= 2 else float(sys.argv[2])
 
     with Slideshow([dir], delay) as slideshow:
+        signal.signal(signal.SIGINT, lambda s, f: slideshow.exit())
         slideshow.run()
