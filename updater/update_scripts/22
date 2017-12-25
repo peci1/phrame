@@ -1,0 +1,3 @@
+#!/bin/bash
+
+sudo loginctl enable-linger pi
