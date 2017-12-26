@@ -1,0 +1,3 @@
+#!/bin/bash
+
+echo -n "quiet splash logo.nologo plymouth.ignore-serial-consoles" | sudo tee >> /boot/config.txt
