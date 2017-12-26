@@ -1,0 +1,3 @@
+#!/bin/bash
+
+echo "Updater works" > /tmp/updater.works
