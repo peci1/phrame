@@ -1,0 +1,3 @@
+#!/bin/bash
+
+sudo sed -i '1 s/$/ quiet splash logo.nologo plymouth.ignore-serial-consoles/' /boot/cmdline.txt
