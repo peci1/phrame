@@ -133,15 +133,15 @@ class Slideshow:
             formatted_delay = "%i min" % int(delay / 60)
         else:
             formatted_delay = "%i hod" % int(delay / 3600)
-        self.show_popup_text("Interval: %s" % formatted_delay, timeout=3)
+        self.show_popup_text("Interval: %s" % formatted_delay, timeout=10)
 
     def toggle_sequential_random(self):
         if self.sequential_order:
             self.set_random()
-            self.show_popup_text("Náhodné přehrávání", timeout=3)
+            self.show_popup_text("Náhodné přehrávání", timeout=10)
         else:
             self.set_sequential()
-            self.show_popup_text("Přehrávání v pořadí", timeout=3)
+            self.show_popup_text("Přehrávání v pořadí", timeout=10)
 
     def toggle_delay(self):
         try:
