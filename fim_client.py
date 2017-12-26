@@ -1,10 +1,12 @@
 import os
-
 import time
+import socket
+
+import codecs
+from util import lat2_console_codec
+codecs.register(lat2_console_codec.search_function)
 
 __author__ = 'Martin Pecka'
-
-import socket
 
 
 class FIM:
@@ -91,6 +93,20 @@ class FIM:
         command = "_display_status={0};" \
                   "_display_status_bar={0};" \
                   "_display_busy={0};" \
-                  "display;".format(int(show))
+                  "redisplay;".format(int(show))
         self._send_command(command, batch)
 
+    def display_popup_text(self, text):
+        self._send_command("_display_status=1;", batch=True)
+        escaped_text = text.replace('\'', '"')
+        encoded_text = escaped_text.encode('lat2-console')
+        self._send_command(b"_display_status_fmt='" + encoded_text + b"';", batch=True)
+        self._send_command("_info_fmt_str=' ';", batch=True)
+        self._send_command("redisplay;", batch=True)
+        self.send_batch()
+
+    def hide_popup_text(self):
+        self._send_command("_display_status_fmt='';", batch=True)
+        self._send_command("_info_fmt_str='';", batch=True)
+        self.show_statusbar(False, batch=True)
+        self.send_batch()

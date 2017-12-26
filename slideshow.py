@@ -17,6 +17,10 @@ __author__ = 'Martin Pecka'
 
 class Slideshow:
     def __init__(self, dirs, delay=5, playing=True):
+        self.popup_shown = False
+        self._should_exit = False
+        self._popup_text_hide_timer = None
+
         self.fim = FIM()
         self.fim.show_statusbar(False)
         for dir in dirs:
@@ -32,9 +36,6 @@ class Slideshow:
         self.sequential_order = False
         self.delay = None
         self.set_delay(delay)
-
-        self.popup_shown = False
-        self._should_exit = False
 
     def __enter__(self):
         self.rpc.__enter__()
@@ -126,12 +127,21 @@ class Slideshow:
     def set_delay(self, delay):
         self.delay = delay
         self._advance_timer.set_interval(delay)
+        if delay < 60:
+            formatted_delay = "%i s" % int(delay)
+        elif delay < 3600:
+            formatted_delay = "%i min" % int(delay / 60)
+        else:
+            formatted_delay = "%i hod" % int(delay / 3600)
+        self.show_popup_text("Interval: %s" % formatted_delay, timeout=3)
 
     def toggle_sequential_random(self):
         if self.sequential_order:
             self.set_random()
+            self.show_popup_text("Náhodné přehrávání", timeout=3)
         else:
             self.set_sequential()
+            self.show_popup_text("Přehrávání v pořadí", timeout=3)
 
     def toggle_delay(self):
         try:
@@ -164,6 +174,21 @@ class Slideshow:
         self.fim.remove_file()
         self.popup_shown = False
         self._advance()
+
+    def show_popup_text(self, text, timeout=None):
+        self.fim.display_popup_text(text)
+        if timeout is not None:
+            if self._popup_text_hide_timer is not None:
+                self._popup_text_hide_timer.cancel()
+                self._popup_text_hide_timer = None
+            self._popup_text_hide_timer = threading.Timer(timeout, self.hide_popup_text)
+            self._popup_text_hide_timer.start()
+
+    def hide_popup_text(self):
+        self.fim.hide_popup_text()
+        if self._popup_text_hide_timer is not None:
+            self._popup_text_hide_timer.cancel()
+            self._popup_text_hide_timer = None
 
 
 if __name__ == '__main__':
