@@ -105,7 +105,7 @@ class Slideshow:
         self.playing = True
         self._advance_timer.resume()
 
-        self.show_popup_text("Přehrávání")
+        self.show_popup_text("Přehrávání", timeout=3)
 
     def pause(self):
         if self.popup_shown:
@@ -114,7 +114,7 @@ class Slideshow:
         self.playing = False
         self._advance_timer.pause()
 
-        self.show_popup_text("Pauza")
+        self.show_popup_text("Pauza", timeout=3)
 
     def toggleplay(self):
         if self.playing:
@@ -157,6 +157,7 @@ class Slideshow:
     def toggle_connection_info(self):
         # TODO handle case when not connected to wifi
         if self.popup_shown:
+            self.hide_popup_text()
             self.hide_popup()
         else:
             file = tempfile.NamedTemporaryFile(suffix=".png", delete=False)
@@ -164,7 +165,7 @@ class Slideshow:
             file.close()
 
             self.show_popup(file.name)
-            self.show_popup_text("Adresa rámečku: http://" + connection_info.get_local_ip(), timeout=10)
+            self.show_popup_text("Adresa rámečku: http://" + connection_info.get_local_ip())
 
     def show_popup(self, file):
         if self.popup_shown:
