@@ -103,6 +103,8 @@ class Slideshow:
         if self.popup_shown:
             return
 
+        self._advance()
+
         if delay is not None:
             self.set_delay(delay)
         self.playing = True
