@@ -7,7 +7,7 @@ fi
 
 pushd /home/pi/apps/phrame 1>/dev/null
 
-version=$(cat updater/version)
+version=$(cat "$DIR/version" | tr -d '[:space:]')
 new_version=$((version+1))
 echo $new_version | su -c "tee updater/version" pi
 
