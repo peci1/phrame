@@ -105,12 +105,16 @@ class Slideshow:
         self.playing = True
         self._advance_timer.resume()
 
+        self.show_popup_text("Přehrávání")
+
     def pause(self):
         if self.popup_shown:
             return
 
         self.playing = False
         self._advance_timer.pause()
+
+        self.show_popup_text("Pauza")
 
     def toggleplay(self):
         if self.playing:
@@ -120,9 +124,11 @@ class Slideshow:
 
     def set_sequential(self):
         self.sequential_order = True
+        self.show_popup_text("Přehrávání v pořadí", timeout=10)
 
     def set_random(self):
         self.sequential_order = False
+        self.show_popup_text("Náhodné přehrávání", timeout=10)
 
     def set_delay(self, delay):
         self.delay = delay
@@ -138,10 +144,8 @@ class Slideshow:
     def toggle_sequential_random(self):
         if self.sequential_order:
             self.set_random()
-            self.show_popup_text("Náhodné přehrávání", timeout=10)
         else:
             self.set_sequential()
-            self.show_popup_text("Přehrávání v pořadí", timeout=10)
 
     def toggle_delay(self):
         try:
@@ -149,7 +153,6 @@ class Slideshow:
             self.set_delay(self.delay_steps[(delay_index + 1) % len(self.delay_steps)])
         except ValueError:
             self.set_delay(self.delay_steps[0])
-        # TODO UI?
 
     def toggle_connection_info(self):
         # TODO handle case when not connected to wifi
@@ -161,6 +164,7 @@ class Slideshow:
             file.close()
 
             self.show_popup(file.name)
+            self.show_popup_text("Adresa rámečku: http://" + connection_info.get_local_ip(), timeout=10)
 
     def show_popup(self, file):
         if self.popup_shown:
