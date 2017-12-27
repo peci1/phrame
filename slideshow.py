@@ -11,15 +11,18 @@ from fim_client import FIM
 from rpc import RpcServer
 from repeating_timer import RepeatingTimer
 import connection_info
+from config import Config
 
 __author__ = 'Martin Pecka'
 
 
 class Slideshow:
-    def __init__(self, dirs, delay=5, playing=True):
+    def __init__(self, dirs, delay=None, playing=True):
         self.popup_shown = False
         self._should_exit = False
         self._popup_text_hide_timer = None
+
+        self._config = Config()
 
         self.fim = FIM()
         self.fim.show_statusbar(False)
@@ -33,9 +36,9 @@ class Slideshow:
         self._advance_timer.start()
 
         self.playing = playing
-        self.sequential_order = False
+        self.sequential_order = self._config.config['sequential']
         self.delay = None
-        self.set_delay(delay)
+        self.set_delay(delay if delay is not None else self._config.config['delay'])
 
     def __enter__(self):
         self.rpc.__enter__()
@@ -125,10 +128,14 @@ class Slideshow:
     def set_sequential(self):
         self.sequential_order = True
         self.show_popup_text("Přehrávání v pořadí", timeout=10)
+        self._config.config['sequential'] = True
+        self._config.save()
 
     def set_random(self):
         self.sequential_order = False
         self.show_popup_text("Náhodné přehrávání", timeout=10)
+        self._config.config['sequential'] = False
+        self._config.save()
 
     def set_delay(self, delay):
         self.delay = delay
@@ -140,6 +147,8 @@ class Slideshow:
         else:
             formatted_delay = "%i hod" % int(delay / 3600)
         self.show_popup_text("Interval: %s" % formatted_delay, timeout=10)
+        self._config.config['delay'] = delay
+        self._config.save()
 
     def toggle_sequential_random(self):
         if self.sequential_order:
@@ -198,7 +207,7 @@ class Slideshow:
 
 if __name__ == '__main__':
     dir = os.path.join(os.environ["HOME"], "photos") if len(sys.argv) <= 1 else sys.argv[1]
-    delay = 5 if len(sys.argv) <= 2 else float(sys.argv[2])
+    delay = None if len(sys.argv) <= 2 else float(sys.argv[2])
 
     with Slideshow([dir], delay) as slideshow:
         signal.signal(signal.SIGINT, lambda s, f: slideshow.exit())
