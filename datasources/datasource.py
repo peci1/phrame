@@ -51,6 +51,12 @@ class Node:
     def parent_id(self):
         return self._parent_ids[0] if self._parent_ids is not None and len(self._parent_ids) > 0 else None
 
+    def remove(self):
+        if self.parent is not None:
+            del self.parent.children[self.id]
+            self.parent = None
+            self._parent_ids = []
+
     def __hash__(self):
         return hash(self.id)
 
@@ -73,14 +79,37 @@ class DirectoryNode(Node):
         super().__init__(id, name, parent_ids)
 
         self.children = dict()
+        self.files = dict()
+
+        self._files_populated = False
 
     def add_child(self, child):
-        assert isinstance(child, Node)
+        assert isinstance(child, DirectoryNode)
         self.children[child.id] = child
         child.parent = self
+
+    def add_file(self, file):
+        assert isinstance(file, FileNode)
+        self.files[file.id] = file
+        file.parent = self
+
+    def add_node(self, node):
+        if isinstance(node, DirectoryNode):
+            self.add_child(node)
+        else:
+            self.add_file(node)
 
     def _to_string(self, level=0):
         result = (' ' * level) + self.name + os.path.sep
         for child in self.children.values():
             result += "\n" + child._to_string(level + 1)
         return result
+
+    def get_files(self):
+        if not self._files_populated:
+            self._populate_files()
+        return self.files
+
+    def _populate_files(self):
+        raise NotImplementedError()
+

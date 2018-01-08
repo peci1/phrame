@@ -74,3 +74,12 @@ class FilesystemDirectoryNode(DirectoryNode):
         super().__init__(path,
                          name,
                          [parent_node_id] if parent_node_id is not None else [])
+
+    def _populate_files(self):
+        for entry in os.scandir(self.id):
+            if not entry.is_file():
+                continue
+
+            self.add_file(FilesystemFileNode(entry, self))
+
+        self._files_populated = True

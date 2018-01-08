@@ -1,5 +1,6 @@
 import os
 
+from datasources.datasource import DirectoryNode
 from watch.watchlist import WatchList
 
 __author__ = 'Martin Pecka'
@@ -15,8 +16,7 @@ if LooseVersion(inotify.__version__) > LooseVersion("0.2.8"):
     import inotify.adapters
     trees = inotify.adapters
 else:
-    import inotify_bugfix.trees
-    trees = inotify_bugfix.trees
+    raise RuntimeError("PyInotify >= 0.2.9 is needed, but %s is installed!" % inotify.__version__)
 
 
 class LocalFilesystemDatasource(FilesystemDatasource):
@@ -45,16 +45,24 @@ class LocalFilesystemDatasource(FilesystemDatasource):
         for event in self._inotify.event_gen():
             if event is not None:
                 (header, type_names, watch_path, filename) = event
-
+                watch_path_node = self._nodes[watch_path]
                 path = os.path.join(watch_path, filename)
-                if header.mask & inotify.constants.IN_ISDIR:
-                    node = FilesystemDirectoryNode({"path": path, "name": filename})
-                else:
-                    node = FilesystemFileNode({"path": path, "name": filename})
-
                 if header.mask & inotify.constants.IN_CREATE:
+                    if header.mask & inotify.constants.IN_ISDIR:
+                        node = FilesystemDirectoryNode({"path": path, "name": filename})
+                        self._nodes[node.id] = node
+                        self._inotify._i.add_watch(path)
+                    else:
+                        node = FilesystemFileNode({"path": path, "name": filename})
+                    watch_path_node.add_node(node)
                     yield watch.event.CreatedEvent(node)
                 if header.mask & inotify.constants.IN_MODIFY:
+                    node = self._nodes[path]
                     yield watch.event.ModifiedEvent(node)
                 if header.mask & inotify.constants.IN_DELETE:
+                    node = self._nodes[path]
+                    if isinstance(node, DirectoryNode):
+                        self._inotify._i.remove_watch(node.id)
+                        del self._nodes[node.id]
+                        node.remove()
                     yield watch.event.DeletedEvent(node)
