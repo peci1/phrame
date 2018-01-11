@@ -5,7 +5,8 @@ __author__ = 'Martin Pecka'
 
 class Datasource:
 
-    def __init__(self, debug=False):
+    def __init__(self, exclusion_rules, debug=False):
+        self._exclusion_rules = exclusion_rules
         self._debug = debug
 
     def __enter__(self):
@@ -30,12 +31,17 @@ class Datasource:
     def watch(self, watch_list):
         raise NotImplementedError()
 
+    @property
+    def exclusion_rules(self):
+        return self._exclusion_rules
+
 
 class Node:
-    def __init__(self, id, name, parent_ids):
+    def __init__(self, id, name, parent_ids, datasource):
         self._id = id
         self._name = name
         self._parent_ids = parent_ids
+        self._datasource = datasource
 
         self.parent = None
 
@@ -53,7 +59,6 @@ class Node:
 
     def remove(self):
         if self.parent is not None:
-            del self.parent.children[self.id]
             self.parent = None
             self._parent_ids = []
 
@@ -72,16 +77,22 @@ class FileNode(Node):
     def _to_string(self, level=0):
         return (' ' * level) + self.name
 
+    def remove(self):
+        if self.parent is not None:
+            del self.parent.files[self.id]
+        super().remove()
+
 
 class DirectoryNode(Node):
 
-    def __init__(self, id, name, parent_ids):
-        super().__init__(id, name, parent_ids)
+    def __init__(self, id, name, parent_ids, datasource):
+        super().__init__(id, name, parent_ids, datasource)
 
         self.children = dict()
         self.files = dict()
 
         self._files_populated = False
+        self.get_files()
 
     def add_child(self, child):
         assert isinstance(child, DirectoryNode)
@@ -99,6 +110,11 @@ class DirectoryNode(Node):
         else:
             self.add_file(node)
 
+    def remove(self):
+        if self.parent is not None:
+            del self.parent.children[self.id]
+        super().remove()
+
     def _to_string(self, level=0):
         result = (' ' * level) + self.name + os.path.sep
         for child in self.children.values():
@@ -113,3 +129,8 @@ class DirectoryNode(Node):
     def _populate_files(self):
         raise NotImplementedError()
 
+
+class ExclusionRules:
+
+    def is_excluded(self, node_id):
+        raise NotImplementedError()
