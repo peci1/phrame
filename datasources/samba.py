@@ -10,8 +10,8 @@ import os
 
 class SambaDatasource(FilesystemMappedDatasource):
 
-    def __init__(self, server, share, username="guest", password="guest", debug=False):
-        super().__init__(debug=debug)
+    def __init__(self, server, share, username="guest", password="guest", hidden_files=False, exclusion_patterns=list(), debug=False):
+        super().__init__(hidden_files=hidden_files, exclusion_patterns=exclusion_patterns, debug=debug)
 
         self._server = server
         self._share = share

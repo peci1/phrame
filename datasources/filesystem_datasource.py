@@ -88,12 +88,15 @@ class FilesystemDirectoryNode(DirectoryNode):
                          datasource)
 
     def _populate_files(self):
-        for entry in os.scandir(self.id):
-            if not entry.is_file():
-                continue
+        try:
+            for entry in os.scandir(self.id):
+                if not entry.is_file():
+                    continue
 
-            if not self._datasource.exclusion_rules.is_excluded(entry.path):
-                self.add_file(FilesystemFileNode(entry, self._datasource, self))
+                if not self._datasource.exclusion_rules.is_excluded(entry.path):
+                    self.add_file(FilesystemFileNode(entry, self._datasource, self))
+        except FileNotFoundError:
+            pass  # This node is a broken symlink to a directory, so scandir fails on it.
 
         self._files_populated = True
 

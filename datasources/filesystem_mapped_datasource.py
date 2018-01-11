@@ -8,8 +8,8 @@ from datasources.filesystem_datasource import FilesystemDatasource
 
 class FilesystemMappedDatasource(FilesystemDatasource):
 
-    def __init__(self, debug=False):
-        super().__init__(debug=debug)
+    def __init__(self, hidden_files=False, exclusion_patterns=list(), debug=False):
+        super().__init__(hidden_files=hidden_files, exclusion_patterns=exclusion_patterns, debug=debug)
 
         self._mount_dir = None
 
