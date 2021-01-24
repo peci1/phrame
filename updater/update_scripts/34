@@ -1,0 +1,6 @@
+#!/bin/bash
+
+sudo apt -y install samba
+wget https://pkg.ltec.ch/public/pool/main/w/wsdd/wsdd_0.6.2_all.deb
+sudo dpkg -i wsdd_0.6.2_all.deb
+sudo systemctl start wsdd
