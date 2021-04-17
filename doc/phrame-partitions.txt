@@ -1,0 +1,4 @@
+Number  Start      End           Size          Type     File system  Flags
+ 1      4194304B   48032767B     43838464B     primary  fat32        lba
+ 2      48234496B  15489564671B  15441330176B  primary  ext4
+
