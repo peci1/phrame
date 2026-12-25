@@ -5,7 +5,7 @@ __author__ = 'Martin Pecka'
 
 
 from evdev import InputDevice, ecodes
-from rpc import RpcClient
+from rpc.slideshow import SlideshowRpcClient
 
 INPUT_DEVICE = '/dev/input/event0'
 
@@ -50,7 +50,7 @@ while True:
         time.sleep(10)
         continue
 
-    with RpcClient() as rpc_client:
+    with SlideshowRpcClient() as rpc_client:
         rpc = rpc_client
         for event in dev.read_loop():
             if event.type == ecodes.EV_ABS:

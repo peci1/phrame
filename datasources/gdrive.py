@@ -58,7 +58,7 @@ class GoogleDriveDatasource(Datasource):
             results = self._service.files().list(
                 pageSize=1000, pageToken=page_token, spaces="drive", orderBy="folder,name",
                 fields="nextPageToken, files(id, name, parents)",
-                q="mimeType='application/vnd.google-apps.folder'").execute()
+                q="mimeType='application/vnd.google-apps.folder' and '1f90D2ElbpUiROrHPA9j-tH3o40S-ib6h' in parents").execute()
             items = results.get('files', [])
             page_token = results.get('nextPageToken', None)
 

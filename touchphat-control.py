@@ -5,7 +5,7 @@ import signal
 
 import time
 
-from rpc import RpcClient
+from rpc.slideshow import SlideshowRpcClient
 
 rpc = None
 
@@ -65,6 +65,6 @@ while True:
         except:
             pass
 
-    with RpcClient() as rpc_client:
+    with SlideshowRpcClient() as rpc_client:
         rpc = rpc_client
         signal.pause()

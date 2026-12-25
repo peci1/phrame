@@ -8,7 +8,7 @@ import tempfile
 import signal
 
 from fim_client import FIM
-from rpc import RpcServer
+from rpc.slideshow import SlideshowRpcServer
 from repeating_timer import RepeatingTimer
 import connection_info
 from config import Config
@@ -31,7 +31,7 @@ class Slideshow:
 
         self.delay_steps = [2, 5, 15, 60, 300, 3600]
 
-        self.rpc = RpcServer(self)
+        self.rpc = SlideshowRpcServer(self)
         self._advance_timer = RepeatingTimer(1, self._advance, start_paused=True)
         self._advance_timer.start()
 
