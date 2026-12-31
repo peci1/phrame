@@ -1,4 +1,0 @@
-#!/bin/bash
-
-sudo plymouth-set-default-theme spinfinity
-sudo apt-get -y install python3-pil
