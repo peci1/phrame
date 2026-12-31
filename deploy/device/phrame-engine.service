@@ -1,0 +1,66 @@
+[Unit]
+Description=phrame photo frame engine (ePiframe)
+# The engine indexes the configured sources, picks a photo (the phrame
+# ordering plugin drives the selection), links the ready pre-converted file
+# into place and shows it with fbi; the WebUI/REST API listens on the LAN.
+# The pre-conversion itself is NOT here -- it is the separate, nice'd
+# phrame-preconvert.service so a conversion never competes with a photo
+# change (ADR 0019).
+#
+# No network gate of any kind: the engine does not need the network to put a
+# photo on the panel -- the first draw comes from the persistent index, and the
+# Drive sync runs in the background and retries (an unreachable source is
+# reported, not crash-looped -- the ordering plugin handles it). network.target
+# waits for NetworkManager, whose job measured 26 s at boot and whose Wi-Fi
+# association takes tens of seconds more; gating the picture on it delayed the
+# panel by minutes on slow associations. network-online.target has no provider
+# on these frames at all (NetworkManager-wait-online is trimmed at image time
+# -- see the comment in phrame-bootstrap.service).
+
+[Service]
+User=phrame
+Group=phrame
+# Modelled on packaging/deb/ePiframe.service from the vendored engine: the
+# engine sends sd_notify and a watchdog ping, so a hung photo change or a
+# stopped thread is restarted by systemd. (The bench used Type=simple only
+# because Stretch's systemd 232 user manager did not support notify; the
+# production unit is a system service on Trixie, which does.)
+Type=notify
+WatchdogSec=120
+# the start on a Raspberry Pi Zero takes a while (indexing, first sync)
+TimeoutStartSec=300
+# the Telegram bot may take a long poll to stop; a hung stop gets SIGABRT and
+# the thread stacks land in the journal before it ends
+TimeoutStopSec=30
+TimeoutStopFailureMode=abort
+Restart=on-failure
+RestartSec=5s
+# the engine tree runs from the source checkout: the WebUI templates/ and
+# static/ live at the tree root, outside the Python package, so the engine
+# cannot run from a wheel (deploy/build-engine.sh). The venv puts
+# /opt/phrame/current/epiframe/src on sys.path via a .pth (setup.sh), and
+# `current` follows the A/B release symlink.
+WorkingDirectory=/var/lib/phrame/data
+Environment=EPIFRAME_CONFIG_DIR=/var/lib/phrame/config
+Environment=EPIFRAME_DATA_DIR=/var/lib/phrame/data
+Environment=EPIFRAME_PLUGINS_DIR=/opt/phrame/plugins
+# venv first (python, epiframe), then the system (sudo, pkill, convert, fbi)
+Environment=PATH=/opt/phrame/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+# NOTE: deliberately NO CapabilityBoundingSet/AmbientCapabilities. A restricted
+# bounding set is inherited by the setuid `sudo` the engine spawns for fbi (and
+# the power daemon), which then cannot switch to root ("Operation not
+# permitted") and the display fails. The WebUI listens on web_port=8080 (>=
+# 1024), so no capability is needed; the service is unprivileged (User=phrame)
+# either way. (The upstream DEB unit sets CAP_NET_BIND_SERVICE for a
+# port-80 WebUI -- do not copy it here.)
+# epiframe status reads the next photo change there (/run/epiframe, in RAM)
+RuntimeDirectory=epiframe
+# The ordering plugin reads the phone's "show only this event" request from
+# /run/phrame (plugins/phrame_common/focus.py). Declared here *and* on
+# phrame-webui.service, so systemd creates the directory owned by this user and
+# keeps it while either side runs -- /run itself is not writable by `phrame`.
+RuntimeDirectory=phrame
+ExecStart=/opt/phrame/venv/bin/epiframe service
+
+[Install]
+WantedBy=phrame.target

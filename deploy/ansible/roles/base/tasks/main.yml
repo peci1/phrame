@@ -1,0 +1,115 @@
+---
+# base: packages, locale, timezone, hostname.
+# Idempotent; safe to run on every timer tick.
+
+- name: Install base packages
+  ansible.builtin.apt:
+    name: "{{ phrame_base_packages }}"
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+  retries: 3
+  delay: 10
+  register: apt_result
+  until: apt_result is succeeded
+
+- name: Ensure a UTF-8 locale for Czech diacritics is enabled
+  ansible.builtin.replace:
+    path: /etc/locale.gen
+    regexp: "^#\\s*{{ phrame_locale | regex_escape }}\\s"
+    replace: "{{ phrame_locale }} UTF-8"
+  register: locale_gen_file
+
+- name: Generate the locale
+  ansible.builtin.command: locale-gen
+  when: locale_gen_file is changed
+
+- name: Set the system locale
+  ansible.builtin.copy:
+    content: "LANG={{ phrame_locale }}\n"
+    dest: /etc/default/locale
+    mode: "0644"
+
+- name: Read the current timezone
+  ansible.builtin.command: timedatectl show -p Timezone --value
+  register: current_timezone
+  changed_when: false
+  check_mode: false
+
+- name: Set the timezone
+  ansible.builtin.command: "timedatectl set-timezone {{ phrame_timezone }}"
+  when: current_timezone.stdout | trim != phrame_timezone
+
+- name: Set the hostname from the per-device value (if present)
+  ansible.builtin.copy:
+    content: "{{ phrame_hostname }}\n"
+    dest: /etc/hostname
+    mode: "0644"
+  when: phrame_hostname is defined
+  notify: rename hostname
+
+# --- SD-card write budget (ADR 0018) ---------------------------------------
+# The shared device files live in deploy/device/files (same copies the image
+# recipe and deploy/device/sd-hardening.sh use); role_path/../../.. is the
+# repo root, so this resolves to deploy/device/files.
+
+- name: SD budget - journald volatile and capped (no persistent journal)
+  ansible.builtin.copy:
+    src: "{{ role_path }}/../../../device/files/journald-volatile.conf"
+    dest: /etc/systemd/journald.conf.d/50-phrame-volatile.conf
+    mode: "0644"
+  notify: restart journald
+
+- name: SD budget - remove any persistent journal directory
+  ansible.builtin.file:
+    path: /var/log/journal
+    state: absent
+
+- name: SD budget - gather service facts (rsyslog presence check)
+  ansible.builtin.service_facts:
+
+- name: SD budget - disable rsyslog (journald is the only logger)
+  ansible.builtin.systemd:
+    name: rsyslog
+    enabled: false
+    state: stopped
+  when: "'rsyslog.service' in ansible_facts.services"
+
+- name: SD budget - install the zram swap helper
+  ansible.builtin.copy:
+    src: "{{ role_path }}/../../../device/files/phrame-zram.sh"
+    dest: /usr/local/sbin/phrame-zram
+    mode: "0755"
+
+- name: SD budget - install the zram swap unit
+  ansible.builtin.copy:
+    src: "{{ role_path }}/../../../device/files/phrame-zram.service"
+    dest: /etc/systemd/system/phrame-zram.service
+    mode: "0644"
+  notify: reload systemd
+
+- name: SD budget - enable and start zram swap
+  ansible.builtin.systemd:
+    name: phrame-zram.service
+    enabled: true
+    state: started
+    daemon_reload: true
+
+- name: SD budget - check for the dphys-swapfile config
+  ansible.builtin.stat:
+    path: /etc/dphys-swapfile
+  register: dphys_swapfile
+
+- name: SD budget - never recreate the SD swapfile
+  ansible.builtin.replace:
+    path: /etc/dphys-swapfile
+    regexp: "^CONF_SWAPSIZE=.*"
+    replace: "CONF_SWAPSIZE=0"
+  when: dphys_swapfile.stat.exists
+
+- name: SD budget - deactivate and remove the SD swapfile
+  ansible.builtin.shell: |
+    set -e
+    swapoff /var/swap 2>/dev/null || true
+    rm -f /var/swap
+  changed_when: false

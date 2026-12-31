@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+#
+# Verify a config-repo checkout before ansible applies it (ADR 0004).
+#
+# pull.sh calls this after checking out the pinned revision and before running
+# the playbook. It verifies the signed release manifest (MANIFEST.json) against
+# its minisign signature using the fleet public key. A missing key, manifest or
+# signature -- or a mismatch -- exits non-zero, so an unverified or tampered
+# config is never applied; the timer simply retries later.
+#
+# usage: verify.sh <repo-dir> <version>
+set -euo pipefail
+
+REPO_DIR="${1:?usage: verify.sh <repo-dir> <version>}"
+VERSION="${2:?usage: verify.sh <repo-dir> <version>}"
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PUB_KEY="${PHRAME_MINISIGN_PUB:-${HERE}/minisign.pub}"
+MANIFEST="${REPO_DIR}/MANIFEST.json"
+SIGNATURE="${REPO_DIR}/MANIFEST.minisig"
+
+fail() {
+    echo "verify.sh: $*" >&2
+    exit 1
+}
+
+command -v minisign >/dev/null 2>&1 || fail "minisign is not installed"
+[[ -f "${PUB_KEY}" ]] || fail "missing public key ${PUB_KEY} (provision the fleet key; see README.md)"
+[[ -f "${MANIFEST}" ]] || fail "missing manifest ${MANIFEST}"
+[[ -f "${SIGNATURE}" ]] || fail "missing signature ${SIGNATURE}"
+
+# The manifest must describe the revision we actually checked out.
+if command -v python3 >/dev/null 2>&1; then
+    declared="$(python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get('config_version',''))" "${MANIFEST}" 2>/dev/null || true)"
+    if [[ -n "${declared}" && "${declared}" != "${VERSION}" ]]; then
+        fail "manifest config_version '${declared}' != requested '${VERSION}'"
+    fi
+fi
+
+# -P takes a bare base64 string; $(cat) would include the untrusted-comment
+# line and fail to decode, so pass the key file with -p instead.
+minisign -Vm "${MANIFEST}" -p "${PUB_KEY}" -x "${SIGNATURE}" >/dev/null ||
+    fail "manifest signature verification failed"
+
+echo "verify.sh: ${VERSION} verified against the fleet key"

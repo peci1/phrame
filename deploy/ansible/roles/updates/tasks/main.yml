@@ -1,0 +1,41 @@
+---
+# updates: unattended OS upgrades, a reboot inside the maintenance window, and
+# log rotation. The application slot is the engine updater's job (ADR 0004);
+# this role only ever touches the OS.
+
+- name: Enable periodic apt maintenance
+  ansible.builtin.copy:
+    dest: /etc/apt/apt.conf.d/20auto-upgrades
+    content: |
+      APT::Periodic::Update-Package-Lists "1";
+      APT::Periodic::Unattended-Upgrade "1";
+      APT::Periodic::AutocleanInterval "7";
+    mode: "0644"
+
+- name: Configure unattended-upgrades (security only, auto-reboot in window)
+  ansible.builtin.copy:
+    dest: /etc/apt/apt.conf.d/52unattended-upgrades-phrame
+    content: |
+      Unattended-Upgrade::Allowed-Origins
+      {
+          "${distro_id}:${distro_codename}-security";
+      };
+      Unattended-Upgrade::Remove-Unused-Dependencies "true";
+      Unattended-Upgrade::Automatic-Reboot "true";
+      Unattended-Upgrade::Automatic-Reboot-Time "{{ phrame_reboot_time }}";
+    mode: "0644"
+
+- name: Rotate the phrame logs
+  ansible.builtin.copy:
+    dest: /etc/logrotate.d/phrame
+    content: |
+      {{ phrame_home }}/log/*.log {{ phrame_home }}/log/*.log.1 {
+          weekly
+          rotate 4
+          compress
+          delaycompress
+          missingok
+          notifempty
+          create 0640 {{ phrame_user }} {{ phrame_group }}
+      }
+    mode: "0644"

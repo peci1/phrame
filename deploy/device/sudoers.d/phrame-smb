@@ -1,0 +1,10 @@
+# phrame production: the NAS share rule the `phrame` service user needs.
+# Installed to /etc/sudoers.d/phrame-smb (mode 0440) by deploy/device/setup.sh.
+#
+# The Sources tab adds and removes an SMB share. Mounting needs root (the 0600
+# credentials file under /etc, the generated unit under /etc/systemd/system,
+# systemctl), so the UI runs this helper -- it reads the password on stdin,
+# never on a command line, and mounts the share read-only (ADR 0015).
+#
+# Granted through `sudo -n` (never asks, never a password).
+phrame ALL=(root) NOPASSWD: /usr/local/bin/phrame-smb

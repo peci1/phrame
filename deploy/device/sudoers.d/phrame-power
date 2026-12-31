@@ -1,0 +1,9 @@
+# phrame production: the power rule the `phrame` service user needs.
+# Installed to /etc/sudoers.d/phrame-power (mode 0440) by deploy/device/setup.sh.
+#
+# The power daemon shuts the frame down through `systemctl poweroff` and
+# nothing else (power/phrame_power/poweroff.py; the path must be the one the
+# daemon resolves at runtime -- /usr/bin/systemctl on usrmerge Debian/RPi OS).
+#
+# Granted through `sudo -n` (never asks, never a password).
+phrame ALL=(root) NOPASSWD: /usr/bin/systemctl poweroff

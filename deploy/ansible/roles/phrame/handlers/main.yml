@@ -1,0 +1,14 @@
+---
+- name: reload systemd
+  ansible.builtin.systemd:
+    daemon_reload: true
+
+- name: restart phrame daemons
+  ansible.builtin.systemd:
+    name: "{{ item }}"
+    state: restarted
+  loop:
+    - phrame-input.service
+    - phrame-power.service
+    - phrame-provision.service
+  failed_when: false # a unit may not be installed yet on every frame

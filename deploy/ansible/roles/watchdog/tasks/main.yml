@@ -1,0 +1,24 @@
+---
+# watchdog: a hung engine reboots the frame instead of showing a frozen photo.
+#
+# Two halves: the firmware overlay exposes /dev/watchdog, and systemd pings it
+# (RuntimeWatchdogSec). Both take effect on the next reboot -- the frames
+# reboot inside the unattended-upgrades window anyway (updates role), so no
+# extra reboot is forced here.
+
+- name: Enable the hardware watchdog in the firmware config (Bookworm layout)
+  ansible.builtin.lineinfile:
+    path: /boot/firmware/config.txt
+    regexp: "^#?\\s*dtparam=watchdog\\s*="
+    line: "dtparam=watchdog=on"
+    create: false
+  failed_when: false # pre-Bookworm images keep /boot/config.txt; see docs
+
+- name: Point systemd at the hardware watchdog
+  ansible.builtin.lineinfile:
+    path: /etc/systemd/system.conf
+    regexp: "^#?RuntimeWatchdogSec="
+    line: "RuntimeWatchdogSec={{ phrame_watchdog_runtime_sec }}"
+
+# If a serial getty holds /dev/watchdog on a given image, stop it here; that
+# is image-specific and verified on the hardware (docs/deploy.md), not guessed.

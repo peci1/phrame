@@ -1,0 +1,11 @@
+[Unit]
+Description=phrame configuration pull (ansible-pull)
+Documentation=file://{{ phrame_repo_root }}/docs/deploy.md
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+Environment=PHRAME_CONFIG_REPO={{ phrame_config_repo }}
+Environment=PHRAME_CONFIG_VERSION={{ phrame_config_version }}
+ExecStart={{ phrame_repo_root }}/deploy/ansible/pull.sh

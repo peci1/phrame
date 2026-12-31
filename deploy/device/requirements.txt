@@ -1,0 +1,47 @@
+# phrame production venv dependencies (RPi OS Lite, Trixie: ARMv6, Python 3.13).
+#
+# This is the ePiframe dependency list minus what the HDMI photo frame never
+# imports. The engine itself is NOT installed from here -- it runs from its
+# source tree (the WebUI templates/ and static/ live at the tree root, outside
+# the Python package), put on sys.path by a .pth (deploy/device/setup.sh).
+#
+# Left out on purpose -- they serve the e-Paper displays, which this frame does
+# not have (ADR 0006 keeps fbi/HDMI):
+#   numpy                (Pimoroni inky only; the engine never imports it)
+#   spidev, gpiozero, lgpio, smbus2, gpiodevice, gpiod   (e-paper GPIO/I2C/SPI)
+#
+# cryptography + cffi are kept: they arrive transitively through google-auth
+# (the Drive source) and piwheels.org has armv6l cp313 wheels for both, which
+# load on Trixie (glibc 2.41 / OpenSSL 3). google-auth is imported lazily by the
+# engine (a commit on the fork's `phrame` branch), so a frame with use_drive=0
+# starts without it.
+#
+# Everything here is pure Python except Pillow, smbus and PyYAML. On Trixie all
+# of it -- those included -- installs from piwheels wheels (no source build;
+# verified for cp313 armv6l); the pip index is /etc/pip.conf
+# (deploy/device/pip.conf).
+#
+# These are the production venv, and the daemons run from it too: the engine,
+# the input, power, provisioning and web-UI daemons all use
+# /opt/phrame/venv/bin/python, so a Python dependency is added here and never as
+# an apt package (one interpreter, one place to look). The only thing that runs
+# without the venv is the bootstrap, which has to work before it exists.
+evdev>=1.7
+# pyyaml: the input daemon's device profile
+pyyaml>=6.0
+# smbus: the input daemon's TPhat backend drives the Cap1166 board over I2C
+smbus>=1.1
+# rpi-lgpio: the power daemon's RPi.GPIO (the lgpio backend on Trixie), also
+# reached through the TPhat libraries
+rpi-lgpio>=0.6
+flask>=3.1
+flask-login>=0.6.3
+flask-wtf>=1.2
+google-auth[requests]>=2.40
+paho-mqtt>=2.1
+pillow>=11
+pytelegrambotapi>=4.30
+requests>=2.32
+werkzeug>=3.1
+wtforms>=3.3
+segno>=1.6.6

@@ -1,0 +1,20 @@
+---
+# phrame fleet configuration -- the ansible-pull playbook.
+#
+# Applied to each frame (localhost, pull mode) by deploy/ansible/pull.sh on a
+# timer. Idempotent: a frame that is already correct changes nothing, so the
+# timer can run on every boot. OS/config only -- everything the repo ships
+# (engine, plugins, daemons, helpers, units, sudoers) lives in the A/B release
+# slot and is the engine updater's job (ADR 0004), never ansible's.
+- name: Configure a phrame frame
+  hosts: phrame_frames
+  connection: local
+  become: true
+
+  roles:
+    - role: base # packages, locale, timezone, noatime, hostname
+    - role: network # NetworkManager, Wi-Fi powersave off, firmware pin
+    - role: users # unprivileged service user + state directories
+    - role: watchdog # hardware watchdog (bcm2835-wdt)
+    - role: phrame # the pull mechanism + device profile (never the app slot)
+    - role: updates # unattended-upgrades, reboot window, log rotation

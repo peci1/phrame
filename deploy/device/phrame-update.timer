@@ -1,0 +1,17 @@
+[Unit]
+Description=phrame application update timer
+
+[Timer]
+# The frames are off most of the time: Persistent catches a missed run on the
+# next boot, RandomizedDelay stops a fleet of frames hammering GitHub at once.
+OnBootSec=10min
+OnUnitActiveSec=6h
+RandomizedDelaySec=45min
+Persistent=true
+
+[Install]
+# Gathered under phrame.target (it updates the phrame application): a frame
+# booted into multi-user.target for maintenance does not update or restart the
+# app. OS package updates are separate (unattended-upgrades / apt-daily stay
+# under multi-user).
+WantedBy=phrame.target

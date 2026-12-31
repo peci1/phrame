@@ -1,0 +1,67 @@
+---
+# Fleet-wide knobs for the phrame roles. Per-device overrides (hostname,
+# display size, button profile) are placed at imaging time and are NOT
+# committed here -- no secrets, no per-device state in the config repo.
+
+# Unprivileged service user that runs the engine + daemons.
+phrame_user: phrame
+phrame_group: phrame
+phrame_home: /var/lib/phrame
+phrame_dir: /opt/phrame # engine + plugins + patches (the app slot)
+phrame_cache_dir: /var/lib/phrame/cache # reserved; the render cache lives
+# under the engine's data dir (patch 0005) and its quota is the preconvert
+# plugin's own config.cfg -- neither is an environment variable, so no
+# fleet drop-in sets one
+
+# Base OS packages: the display engine + preprocessing + the Python runtime.
+# ImageMagick does the preprocessing; fim is the resident display engine the
+# shipped config uses (fim_display=1, ADR 0006) and fbi the fallback. Kept in
+# sync with the image recipe (deploy/image/customise.sh) -- a frame reached by
+# ansible-pull must end up with exactly the packages a freshly imaged one has.
+#
+# This list is the OS-level package channel for frames already in the field:
+# ansible-pull applies it on every timer tick, so adding a package here is how
+# an OS-level dependency reaches deployed frames without a reflash.
+#
+# Python *libraries* are not in it: every phrame process runs from the
+# production venv, whose dependencies deploy/device/requirements.txt lists. A
+# library belongs there; this list carries the tools and commands.
+phrame_base_packages:
+  - python3
+  - python3-pip
+  - python3-venv
+  # i2c-tools: i2cdetect for board diagnostics (a command, not a library)
+  - i2c-tools
+  - git
+  - patch
+  - imagemagick
+  - fim
+  - fbi
+  - curl
+  - ca-certificates
+  - unattended-upgrades
+  - cron
+  - minisign
+  # vim: the test case for pushing OS-level packages to already-deployed
+  # frames through ansible-pull. Nothing on a frame needs an editor; it is here
+  # to prove the channel works end to end before anything important rides it.
+  - vim
+
+# Locale + timezone (Czech diacritics in captions need a UTF-8 locale).
+phrame_locale: cs_CZ.UTF-8
+phrame_timezone: Europe/Prague
+
+# Hardware watchdog: ping /dev/watchdog so a hung engine reboots the frame.
+phrame_watchdog_device: /dev/watchdog
+phrame_watchdog_runtime_sec: 15
+phrame_watchdog_kernel_sec: 15
+
+# Reboot window for unattended OS upgrades (frames are off most of the time;
+# a reboot only happens inside this window, and an app update commits on it).
+phrame_reboot_window: "02:00..05:00"
+phrame_reboot_time: "03:00" # inside the window above
+
+# The signed config repo ansible-pull tracks (this repository) and the pinned
+# revision. The version is a tag or commit; pull.sh verifies its signature.
+phrame_config_repo: https://github.com/peci1/phrame.git
+phrame_config_version: master

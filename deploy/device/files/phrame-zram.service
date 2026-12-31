@@ -1,0 +1,19 @@
+[Unit]
+Description=phrame zram swap (SD-card write budget, ADR 0018)
+DefaultDependencies=no
+# Deliberately NOT After=local-fs.target: together with the stock tmp.mount
+# (After=swap.target, Before=local-fs.target) that ordering closed a cycle
+# (local-fs.target -> phrame-zram -> swap.target -> tmp.mount -> local-fs.target)
+# which systemd had to break at every boot. zram needs no mounted filesystem --
+# the script only touches devtmpfs (/dev/zram0) and sysfs (/sys/block/zram0),
+# and this unit's script lives on the already-mounted root filesystem.
+Before=swap.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/phrame-zram setup
+ExecStop=/usr/local/sbin/phrame-zram teardown
+
+[Install]
+WantedBy=swap.target

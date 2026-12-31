@@ -1,0 +1,30 @@
+[Unit]
+Description=phrame resident fim display (shows the photo, reloads it on command)
+# The engine re-links the shown photo on a photo change and sends fim a reload
+# over its command socket, so fim must be up to receive it. Ordered after the
+# engine; until the engine links the shown photo the wrapper shows the welcome
+# placeholder (deploy/device/phrame-fim.sh). fim itself is independent of the
+# engine once running: an engine restart does not touch it.
+After=phrame-engine.service
+Wants=phrame-engine.service
+
+[Service]
+# root: fim writes the framebuffer directly, as `sudo fim` did on the old
+# frame -- no virtual terminal needed (fim is started with -T 0, so it does
+# not switch VTs; it draws to /dev/fb0, which every VT shares).
+#
+# The wrapper exports HOME (and TERM): fim builds a std::string from
+# getenv("HOME") without a null check -- to locate the user's ~/.fimrc -- and
+# aborts with "basic_string: construction from null" when HOME is unset, which
+# it is in a service environment.
+#
+# Deliberately NOT under openvt: openvt allocates and switches to a fresh VT,
+# and a VT switch that never completes wedges the whole console layer (chvt
+# then hangs system-wide until a reboot) -- seen during bring-up. fim does not
+# need it.
+ExecStart=/usr/local/bin/phrame-fim.sh
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=phrame.target

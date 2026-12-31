@@ -1,0 +1,24 @@
+---
+# network: NetworkManager + the Wi-Fi fixes the Zero W needs.
+#
+# The Zero W's Cypress firmware drops the link with 802.11 power save enabled,
+# so powersave is disabled fleet-wide. A Trixie image additionally picks the
+# wrong Cypress firmware (firmware-nonfree+rpt3 bug); pinning it is a
+# hardware-verified step -- see docs/deploy.md and ADR 0003.
+
+- name: Ensure NetworkManager is running and enabled
+  ansible.builtin.systemd:
+    name: NetworkManager
+    state: started
+    enabled: true
+
+- name: Disable Wi-Fi power save
+  ansible.builtin.copy:
+    dest: /etc/NetworkManager/conf.d/99-phrame-wifi-powersave.conf
+    content: |
+      [connection]
+      # 2 = disable (0 default, 1 ignore, 3 enable); the Zero W drops link
+      # with powersave on.
+      wifi.powersave = 2
+    mode: "0644"
+  notify: restart NetworkManager

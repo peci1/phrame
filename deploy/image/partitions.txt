@@ -1,0 +1,20 @@
+# phrame microSD partition layout (phase 1)
+#
+# Kept deliberately simple: the legacy layout of a small fat32 boot partition
+# plus a single ext4 root. Application-level A/B (the engine updater swapping
+# the app slot under /opt/phrame) does not need a dual rootfs (ADR 0010); a
+# dual-rootfs scheme is a phase-2 option if OS updates ever prove risky.
+#
+# From docs/hardware/partitions-original-16gb.txt on the original 16 GB card:
+#
+#   Device         Start    End  Size   Format  Mount point
+#   /dev/mmcblk0p1  8192   97279  43M   fat32   /boot/firmware
+#   /dev/mmcblk0p2  98304  ...    ~15G  ext4    /
+#
+# Notes:
+# - The root filesystem is mounted with `noatime` to limit microSD wear; the
+#   render cache (/var/lib/phrame/cache) is quota-bound and LRU-evicted (FR-6).
+# - All state (OS, app, index, renders) lives on the card; there is no separate
+#   data partition in phase 1.
+# - The boot partition holds config.txt (watchdog overlay, dtoverlay for the
+#   panel) and cmdline.txt; it is ~43 MiB, which is ample.

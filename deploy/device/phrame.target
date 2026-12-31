@@ -1,0 +1,18 @@
+[Unit]
+Description=phrame photo frame
+# Normal frame operation, and the default boot target (set at image time by
+# deploy/image/customise.sh and on every device by deploy/device/setup.sh).
+#
+# Reaching this target brings up a full multi-user system *and* the phrame
+# application: every phrame-specific unit is WantedBy=phrame.target, and this
+# target Wants=multi-user.target so the operating system comes up with it.
+#
+# It is also the maintenance escape hatch, in reverse: booting into
+# multi-user.target alone -- kernel `systemd.unit=multi-user.target`, or
+# `systemctl isolate multi-user.target` on a running frame -- starts the OS
+# *without* the frame, because no phrame unit is WantedBy multi-user.target.
+# (System-level units that protect the hardware -- e.g. phrame-zram under
+# swap.target -- are deliberately not gathered here; they are OS tuning, not
+# the application, and stay up in every mode.)
+Wants=multi-user.target
+After=multi-user.target

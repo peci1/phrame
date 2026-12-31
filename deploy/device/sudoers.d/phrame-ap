@@ -1,0 +1,15 @@
+# phrame production: the Wi-Fi re-provisioning rules the `phrame` service user
+# needs. Installed to /etc/sudoers.d/phrame-ap (mode 0440) by
+# deploy/device/setup.sh.
+#
+# A press of the Wifi key (D on the TPhat, short or long) toggles the
+# provisioning access point. The input daemon runs `phrame-ap`, which stops the
+# slideshow, raises the access point + captive portal, shows the QR and restores
+# the slideshow;
+# and `phrame-ap-cancel`, which abandons a running session and puts the
+# slideshow back. Both do their work as root inside the script (the scripts'
+# own systemctl/pkill/fbi/nmcli calls run as root), so these two rules are the
+# whole grant. The paths are distinct, so each is listed on its own.
+#
+# Granted through `sudo -n` (never asks, never a password).
+phrame ALL=(root) NOPASSWD: /usr/local/bin/phrame-ap, /usr/local/bin/phrame-ap-cancel

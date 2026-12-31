@@ -1,0 +1,12 @@
+# phrame production: the display rules the `phrame` service user needs.
+# Installed to /etc/sudoers.d/phrame-display (mode 0440) by deploy/device/setup.sh.
+#
+# The engine drives fbi, which must take over the console (/dev/tty<N> is
+# root:tty 0620), so it runs as root (epiframe.display.hdmi ->
+# core.system.privileged). A bare command matches it with any arguments --
+# the same semantics the engine's own installer relies on ("no wildcards in
+# arguments: sudo-rs refuses them; fbi only shows images"). The pkill rule
+# lets the engine stop a stuck fbi before taking the console back.
+#
+# Every need is granted through `sudo -n` (never asks, never a password).
+phrame ALL=(root) NOPASSWD: /usr/bin/fbi, /usr/bin/pkill -KILL -x fbi

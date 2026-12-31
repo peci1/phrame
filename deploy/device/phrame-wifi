@@ -1,0 +1,169 @@
+#!/usr/bin/python3
+"""phrame-wifi -- the root-run Wi-Fi helper for the phrame web UI.
+
+The web UI runs as the unprivileged ``phrame`` user. Reading the Wi-Fi state is
+fine for it, but two operations need root:
+
+* **changing the network** (nmcli connection changes), and
+* **scanning** -- ``nmcli device wifi rescan`` is refused with
+  ``not authorized`` for a non-root caller (measured on the frame), which is why
+  a "rescan" that ran unprivileged only ever redrew NetworkManager's cached
+  list.
+
+This helper is the one narrow privileged path: a sudoers rule lets ``phrame``
+run it -- and only it -- as root. The passphrase is read from **stdin**, so it
+never appears on the web UI's command line or in the web UI's process list.
+
+Usage (as the web UI invokes it over sudoers)::
+
+    sudo -n /usr/local/bin/phrame-wifi connect <ssid> [security]  # passphrase on stdin
+    sudo -n /usr/local/bin/phrame-wifi rescan
+
+``connect`` writes an **explicit** profile instead of leaning on ``nmcli device
+wifi connect``'s implicit one. That command reuses whatever profile matches the
+SSID and fails outright when it is stale or partial -- the frame saw
+``802-11-wireless-security.key-mgmt: property is missing`` from exactly that.
+Setting every property the profile needs removes the whole class.
+
+``security`` is the nmcli ``SECURITY`` field of the scanned network ("" for an
+open one, else e.g. "WPA2", "WPA3", "WPA2 WPA3"); it decides the key management.
+The passphrase is handed to nmcli as an argument: the helper is root, and
+another user's process arguments are not readable, but it is a short-lived
+window rather than nothing.
+"""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+
+# The frame's Wi-Fi radio.
+INTERFACE = "wlan0"
+
+# The nmcli key management for a scanned network's SECURITY field. "--" is how
+# nmcli spells an empty field outside terse mode.
+_KEY_MGMT = {"": None, "--": None, "OPEN": None, "WPA3": "sae", "SAE": "sae"}
+
+
+def key_management(security: str) -> str | None:
+    """The nmcli ``key-mgmt`` for an nmcli ``SECURITY`` string, or ``None`` when
+    the network is open.
+
+    WPA2 and WPA2/WPA3-transition both take ``wpa-psk``: a transition AP also
+    accepts a PSK client, which is what makes an older client able to join it --
+    so the presence of WPA2 in the field wins over the WPA3 half of it. Only a
+    WPA3-only network needs ``sae``. An unrecognised string is treated as a PSK
+    network -- the common case -- rather than refused.
+    """
+    value = security.strip().upper()
+    if value in _KEY_MGMT:
+        return _KEY_MGMT[value]
+    if "WPA3" in value or "SAE" in value:
+        return "wpa-psk" if "WPA2" in value else "sae"
+    return "wpa-psk"
+
+
+def add_argv(
+    ssid: str, key_mgmt: str | None, password: str, interface: str = INTERFACE
+) -> list[str]:
+    """The ``nmcli connection add`` argv creating a complete profile for ``ssid``."""
+    argv = [
+        "nmcli",
+        "connection",
+        "add",
+        "type",
+        "wifi",
+        "con-name",
+        ssid,
+        "ifname",
+        interface,
+        "ssid",
+        ssid,
+    ]
+    if key_mgmt is not None:
+        argv += ["wifi-sec.key-mgmt", key_mgmt, "wifi-sec.psk", password]
+    return argv
+
+
+def modify_argv(ssid: str, key_mgmt: str | None, password: str) -> list[str]:
+    """The ``nmcli connection modify`` argv repairing an existing profile.
+
+    Every security property is set (or cleared) so a profile left half-filled by
+    an earlier attempt cannot fail validation.
+    """
+    argv = ["nmcli", "connection", "modify", ssid, "802-11-wireless.ssid", ssid]
+    if key_mgmt is None:
+        # an open network: drop any stale security from the profile
+        return argv + ["802-11-wireless-security.key-mgmt", ""]
+    return argv + [
+        "802-11-wireless-security.key-mgmt",
+        key_mgmt,
+        "802-11-wireless-security.psk",
+        password,
+    ]
+
+
+def _profile_exists(ssid: str) -> bool:
+    """Whether a saved connection profile with this name exists.
+
+    Best-effort: when nmcli cannot answer, assume it does not and let ``add``
+    report the conflict rather than guessing wrong here.
+    """
+    result = subprocess.run(
+        ["nmcli", "-t", "-f", "NAME", "connection", "show"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        return False
+    return ssid in {line.split(":", 1)[0] for line in result.stdout.splitlines()}
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    if not args:
+        print(
+            "usage: phrame-wifi connect <ssid> [security]  (passphrase on stdin)"
+            " | phrame-wifi rescan",
+            file=sys.stderr,
+        )
+        return 2
+    if args[0] == "rescan":
+        return subprocess.run(["nmcli", "device", "wifi", "rescan"], check=False).returncode
+    if len(args) < 2 or args[0] != "connect":
+        print(
+            "usage: phrame-wifi connect <ssid> [security]  (passphrase on stdin)",
+            file=sys.stderr,
+        )
+        return 2
+    ssid = args[1]
+    security = args[2] if len(args) > 2 else ""
+    password = sys.stdin.read().strip()
+    for step in _steps(ssid, password, security):
+        result = subprocess.run(step, capture_output=True, text=True, check=False)
+        sys.stdout.write(result.stdout)
+        sys.stderr.write(result.stderr)
+        if result.returncode != 0:
+            return result.returncode
+    return 0
+
+
+def _steps(ssid: str, password: str, security: str) -> list[list[str]]:
+    """The nmcli argv sequence connecting to ``ssid``: create the profile when it
+    is missing, repair it when it exists, then bring it up."""
+    key_mgmt = key_management(security)
+    profile = (
+        add_argv(ssid, key_mgmt, password)
+        if not _profile_exists(ssid)
+        else modify_argv(ssid, key_mgmt, password)
+    )
+    return [profile, _up_argv(ssid)]
+
+
+def _up_argv(ssid: str, interface: str = INTERFACE) -> list[str]:
+    return ["nmcli", "connection", "up", ssid, "ifname", interface]
+
+
+if __name__ == "__main__":
+    sys.exit(main())

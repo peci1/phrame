@@ -1,0 +1,46 @@
+---
+# phrame: the configuration *around* the application -- the ansible-pull
+# mechanism and the per-device input profile.
+#
+# Ownership split (item 13 of the 2026-12 task list): everything the repo
+# ships -- engine, plugins, daemon code, root helpers, systemd units and the
+# sudoers fragments -- is installed by deploy/device/setup.sh into the A/B
+# release slot (ADR 0004) and kept current by the updater, so this role must
+# not copy any of it: a second owner of one file is how the two channels drift.
+# A frame that has never run setup.sh gets its application from the image
+# recipe or the bootstrap, not from here. What the role owns is what no release
+# slot can: the pull mechanism itself and a device's own input profile.
+
+# --- the per-device input profile --------------------------------------------
+# The committed example IS the product default (setup.sh installs it when no
+# profile exists); a device with different hardware carries its own here,
+# provided at imaging time.
+- name: Place the per-device input profile (when provided at imaging time)
+  ansible.builtin.copy:
+    content: "{{ phrame_input_profile | to_nice_yaml }}"
+    dest: "{{ phrame_home }}/profile.yaml"
+    owner: "{{ phrame_user }}"
+    group: "{{ phrame_group }}"
+    mode: "0640"
+  when: phrame_input_profile is defined
+  notify: restart phrame daemons
+
+# --- the pull service --------------------------------------------------------
+# ansible-pull clones the signed config repo at the pinned revision on a
+# timer and runs the playbook against the frame itself (ADR 0004).
+- name: Install the ansible-pull service and timer
+  ansible.builtin.template:
+    src: "{{ item.src }}.j2"
+    dest: "/etc/systemd/system/{{ item.dest }}"
+    mode: "0644"
+  loop:
+    - { src: ansible-pull-phrame.service, dest: ansible-pull-phrame.service }
+    - { src: ansible-pull-phrame.timer, dest: ansible-pull-phrame.timer }
+  notify: reload systemd
+
+- name: Enable and start the configuration pull timer
+  ansible.builtin.systemd:
+    name: ansible-pull-phrame.timer
+    enabled: true
+    state: started
+    daemon_reload: true

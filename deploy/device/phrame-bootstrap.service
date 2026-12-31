@@ -1,0 +1,20 @@
+[Unit]
+Description=phrame first-boot application install (pull + verify + build + setup)
+# Provisioning brings the network up first; the script itself waits for the
+# repo to answer (phrame-bootstrap.sh), because network-online.target has no
+# provider on these frames (NetworkManager-wait-online is trimmed at boot).
+Wants=phrame-provision.service
+After=phrame-provision.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/phrame-bootstrap.sh
+# Pin to a tag to install a specific release; `latest` follows the newest
+# signed v* tag. Set per device at imaging time if a frame must stay back. The
+# repo is private, so the frame pulls over SSH with /etc/phrame/deploy_key.
+Environment=PHRAME_CONFIG_REPO=git@github.com:peci1/phrame.git
+Environment=PHRAME_CONFIG_VERSION=latest
+
+[Install]
+WantedBy=phrame.target

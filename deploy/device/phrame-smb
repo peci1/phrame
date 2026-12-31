@@ -1,0 +1,41 @@
+#!/usr/bin/python3
+"""phrame-smb -- the root-run NAS-share helper for the phrame web UI.
+
+The web UI runs as the unprivileged ``phrame`` user. Mounting a share needs
+root: the credentials file goes under ``/etc`` at ``0600``, the generated unit
+into ``/etc/systemd/system`` and ``systemctl`` is root's. This helper is the one
+narrow privileged path for it, exactly like ``phrame-wifi`` -- a sudoers rule
+lets ``phrame`` run it, and only it, as root.
+
+Usage (as the web UI invokes it over sudoers)::
+
+    printf '%s\\n' "$password" | sudo -n /usr/local/bin/phrame-smb add …
+    sudo -n /usr/local/bin/phrame-smb remove /mnt/phrame/family
+
+The password is read from the helper's stdin, never from an argument, and the
+result is one JSON object on stdout -- both rules belong to
+:mod:`smb.phrame_smb.cli`, which does the work.
+
+This file only puts the installed package tree on ``sys.path`` and hands over.
+It runs on the **system** python, not on the product venv: it is standard
+library alone, and a root helper must not depend on a virtualenv that an update
+may be replacing underneath it (``setup.sh`` installs this tree to
+``/opt/phrame/src``).
+"""
+
+from __future__ import annotations
+
+import sys
+
+# Where setup.sh installs the daemons' packages -- the same PYTHONPATH the unit
+# drop-in gives them. A sudo run inherits no environment, so the helper has to
+# know the path itself.
+SRC = "/opt/phrame/src"
+
+if SRC not in sys.path:
+    sys.path.insert(0, SRC)
+
+from smb.phrame_smb.cli import main  # noqa: E402  (needs the sys.path above)
+
+if __name__ == "__main__":
+    sys.exit(main())

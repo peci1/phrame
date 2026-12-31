@@ -1,0 +1,16 @@
+[Unit]
+Description=phrame application update (pulled signed release, A/B swap, health gate)
+# The frames are off most of the time: the timer is Persistent and jittered,
+# so a frame that missed a run catches up on its next boot and a fleet does
+# not stampede GitHub (ADR 0004).
+Wants=network-online.target
+After=network-online.target phrame-provision.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/phrame-update.sh
+# Pin to a tag instead of `latest` to hold a frame back; `latest` follows the
+# newest signed v* tag (deploy/device/phrame-update.sh). The repo is private, so
+# the frame pulls over SSH with the read-only deploy key at /etc/phrame/deploy_key.
+Environment=PHRAME_CONFIG_REPO=git@github.com:peci1/phrame.git
+Environment=PHRAME_CONFIG_VERSION=latest

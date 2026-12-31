@@ -1,0 +1,32 @@
+---
+# users: the unprivileged service user and its state directories.
+# Everything phrame runs (engine, input, power, provisioning) runs as this
+# user. The sudo grants are NOT here: they belong to the release they serve,
+# so setup.sh stages the fragments into the A/B slot and links them (one
+# fragment per functionality); a duplicate copy here could only drift from
+# the release's.
+
+- name: Create the phrame group
+  ansible.builtin.group:
+    name: "{{ phrame_group }}"
+    system: true
+
+- name: Create the phrame service user
+  ansible.builtin.user:
+    name: "{{ phrame_user }}"
+    group: "{{ phrame_group }}"
+    home: "{{ phrame_home }}"
+    system: true
+    shell: /usr/sbin/nologin
+
+- name: Create the phrame state and cache directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ phrame_user }}"
+    group: "{{ phrame_group }}"
+    mode: "0750"
+  loop:
+    - "{{ phrame_home }}"
+    - "{{ phrame_home }}/log"
+    - "{{ phrame_cache_dir }}"

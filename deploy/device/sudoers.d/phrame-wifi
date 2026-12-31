@@ -1,0 +1,11 @@
+# phrame production: the Wi-Fi management rule the `phrame` service user needs.
+# Installed to /etc/sudoers.d/phrame-wifi (mode 0440) by deploy/device/setup.sh.
+#
+# The phone web UI's Wi-Fi tab connects the frame to a network and asks for a
+# fresh scan. The unprivileged user may read the state and the cached scan but
+# not change it, and nmcli refuses a rescan from it outright, so the UI runs
+# this helper -- it reads the passphrase on stdin and calls nmcli as root, so
+# the passphrase never lands on a command line.
+#
+# Granted through `sudo -n` (never asks, never a password).
+phrame ALL=(root) NOPASSWD: /usr/local/bin/phrame-wifi
