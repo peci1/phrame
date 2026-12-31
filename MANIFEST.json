@@ -1,0 +1,13 @@
+{
+  "config_version": "v1.6.0",
+  "engine": {
+    "branch": "phrame",
+    "commit": "2f6d8afd8ff0542a245bf1f22d7c99a918203611"
+  },
+  "git_revision": "15c02c97ce6bc49af6f7a2683562a0fe57f0f8bf",
+  "plugins": [
+    "phrame_captions",
+    "phrame_ordering",
+    "phrame_preconvert"
+  ]
+}
