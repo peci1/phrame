@@ -11,7 +11,8 @@ can be posted to a family and left alone.
 > from a flashed image customised with `deploy/image/customise.sh` (plus the
 > cloud-init setup the owner added), and it boots and shows photos. The
 > remaining hardware-verified steps are marked *(hardware)*. The first signed
-> release, `v1.0.0`, is tagged on `revival` (see Reproducibility notes).
+> release, `v1.0.0`, predates the branch consolidation; releases are tagged on
+> `main` (see Reproducibility notes).
 
 ## What you need
 
@@ -149,9 +150,9 @@ No keyboard, no monitor beyond the panel, no terminal.
   `deploy/image/` (`partitions.txt`, `customise.sh`).
 - The application is a signed, versioned artifact (`deploy/signing/`), so a
   frame runs a known engine + plugin combination. The first release,
-  **`v1.0.0`** (tag on `revival`), is pinned by `MANIFEST.json` +
-  `MANIFEST.minisig` in the repo root; `deploy/signing/verify.sh` checks any
-  release against the fleet public key.
+  **`v1.0.0`** (a tag predating the consolidation onto `main`) is pinned by
+  `MANIFEST.json` + `MANIFEST.minisig` in the repo root;
+  `deploy/signing/verify.sh` checks any release against the fleet public key.
 - Frames pull updates themselves: `phrame-update.timer` fetches the pinned
   signed revision of this repo, verifies it, rebuilds the engine from that exact
   revision and A/B-swaps it behind a health gate (`deploy/device/

@@ -10,13 +10,13 @@ from its screen (QR + captive portal), is controlled from physical buttons and
 a LAN web UI, and updates itself unattended with automatic rollback.
 
 > **Status: running on the frame (2026-12).** The original implementation
-> (2018–2020, deployed on a handful of devices) lives on only in the git
-> history; the fleet is reflashed, so nothing carries over from it. The rebuilt
-> product follows the staged plan in
+> (2018–2020, deployed on a handful of devices) is kept on the untouched
+> `master` branch; the fleet is reflashed, so nothing carries over from it.
+> The rebuilt product follows the staged plan in
 > [`docs/`](docs/): a Zero W runs RPi OS Lite (Trixie) with the engine,
 > plugins, pre-convert cache, input/power daemons, a phone web UI and
-> first-boot provisioning deployed, and signed releases up to **`v1.4.0`** are
-> tagged on `revival`. What is left is mostly owner-side: the tests that need
+> first-boot provisioning deployed, and signed releases are tagged on **`main`**,
+> the product branch. What is left is mostly owner-side: the tests that need
 > a person at the frame are collected in
 > [`docs/hardware-checklist.md`](docs/hardware-checklist.md).
 

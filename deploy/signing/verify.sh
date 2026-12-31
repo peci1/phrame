@@ -44,8 +44,12 @@ command -v minisign >/dev/null 2>&1 || fail "minisign is not installed"
 [[ -f "${MANIFEST}" ]] || fail "missing manifest ${MANIFEST}"
 [[ -f "${SIGNATURE}" ]] || fail "missing signature ${SIGNATURE}"
 
-# The manifest must describe the revision we actually checked out.
-if command -v python3 >/dev/null 2>&1; then
+# The manifest must describe the revision we actually checked out -- for a tag
+# pin, whose manifest declares exactly that tag. A branch or commit pin carries
+# whatever release its tip is at (the product branch `main` tracks the newest
+# signed release), so there only the signature is checked; comparing a release
+# name against a ref name would always fail.
+if command -v python3 >/dev/null 2>&1 && [[ "${VERSION}" == v* ]]; then
     declared="$(python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get('config_version',''))" "${MANIFEST}" 2>/dev/null || true)"
     if [[ -n "${declared}" && "${declared}" != "${VERSION}" ]]; then
         fail "manifest config_version '${declared}' != requested '${VERSION}'"

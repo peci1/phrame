@@ -51,7 +51,10 @@ deploy/signing/sign-release.sh -x MANIFEST.minisig MANIFEST.json
 git add MANIFEST.json MANIFEST.minisig && git commit && git tag v1.2.3 && git push --tags
 ```
 
-Frames track `phrame_config_version` (group_vars); bump it to roll out.
+The OS/config channel tracks `phrame_config_version` (group_vars) -- by
+default the product branch `main`; pin a tag there to hold a frame at one
+release. The application channel needs no bump: the newest signed `v*` tag is
+the newest release.
 
 ### Release signing: the trust anchor
 
