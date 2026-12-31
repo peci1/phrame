@@ -1,0 +1,268 @@
+"""The Sources tab: what the frame has indexed, and playing one event.
+
+Two things the owner wants to see from the phone (task 6):
+
+* the frame's **sources** -- which collections feed the library and how much of
+  it each one contributes;
+* the **indexed structure** -- the events derived from the folder structure,
+  with the ability to show **just one event** for a while.
+
+The index is the engine's SQLite database, read here **read-only**. That is a
+deliberate exception to "the engine's REST API is the only control plane": the
+API cannot say what is in the library (it has no photo-listing endpoint), and
+the alternative -- a new engine endpoint per phone button -- would grow the
+rebasable patch series for something the database already answers (ADR 0020).
+The connection is opened ``mode=ro`` and ``query_only``, so this code cannot
+write to the index even by accident.
+
+Choosing an event is *not* done here: it is a request written to the focus file
+(:mod:`plugins.phrame_common.focus`), which the ordering plugin picks up on the
+next photo change. A focus is momentary and lives in tmpfs, so it costs the SD
+card nothing and a reboot clears it (ADR 0018).
+
+Hiding one is a different thing and lives in its own file
+(:mod:`plugins.phrame_common.exclusions`): a curation decision on the SD card
+that outlives the frame. Both are one small JSON file the ordering plugin reads
+on the next photo change, so neither needs an engine endpoint.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import sqlite3
+from contextlib import closing
+from dataclasses import dataclass
+from pathlib import Path
+
+from plugins.phrame_common.exclusions import (
+    add_exclusion,
+    read_excluded,
+    remove_exclusion,
+)
+from plugins.phrame_common.focus import (
+    UNNAMED_LABEL,
+    EventFocus,
+    clear_focus,
+    read_focus,
+    write_focus,
+)
+
+logger = logging.getLogger(__name__)
+
+#: The engine's photo index: ``EPIFRAME_DATA_DIR`` plus the engine's
+#: ``photo_db_file`` (its default), which is what ``phrame-engine.service``
+#: resolves to on a frame.
+DEFAULT_INDEX = Path("/var/lib/phrame/data/photos.db")
+INDEX_ENV = "PHRAME_PHOTO_INDEX"
+
+#: How long to wait for the engine's writer before giving up. The index is in
+#: WAL mode (engine patch 0024), so a reader normally does not meet a writer at
+#: all; a GROUP BY over a few thousand rows takes milliseconds, so this only
+#: trips when the engine is really busy -- and then the tab degrades instead of
+#: hanging the page.
+BUSY_TIMEOUT_SECONDS = 2.0
+
+# The engine's dedup rule (patch 0022 UNIQUE_SIGNATURE): the same picture
+# indexed from two sources -- a local folder and a cloud folder -- is one photo
+# in the library, shown once. A copy is a *kept* copy (the one drawn) unless an
+# earlier copy by ``(source, id)`` already holds its signature. The tab counts
+# these kept copies, so its numbers add up to the photos actually drawn instead
+# of to the raw rows, which count every duplicate once per source.
+_KEPT_COPY = """photos.signature IS NULL OR NOT EXISTS (
+         SELECT 1 FROM photos AS duplicate
+          WHERE duplicate.signature = photos.signature
+            AND (duplicate.source, duplicate.id) < (photos.source, photos.id))"""
+
+# The events with how much of the library each holds. ``event`` is the indexed
+# column, so photos the sync has not filled yet (NULL) read as "no event" and
+# form one group. Only the kept (deduplicated) copies are counted -- the same
+# rule the engine draws by -- so the per-event counts sum to the library's real
+# size and no single event can claim more photos than the library holds.
+#
+# The events are grouped by *name alone*, not per source: that is exactly how
+# the ordering plugin groups them, and a focus is a name (see
+# :mod:`plugins.phrame_common.focus`). Grouping per source instead would list
+# the same name twice and let a tap on one of them select photos of both.
+EVENTS_SQL = f"""
+    SELECT COALESCE(photos.event, '') AS event, COUNT(*) AS count,
+           MIN(photos.created) AS oldest, MAX(photos.created) AS newest,
+           GROUP_CONCAT(DISTINCT photos.source) AS sources
+      FROM photos
+     WHERE {_KEPT_COPY}
+     GROUP BY event
+     ORDER BY event
+"""
+
+# How much each *source* holds -- its own files, duplicates included. This is
+# deliberately the raw count, not the deduplicated one: a source is a collection
+# ("the Drive folder holds 1425 files"), and the deduplicated kept-copy count
+# would fold almost everything into whichever source sorts first and read as a
+# bug ("Local: 1 photo"). The kept-copy total is the library total below.
+SOURCES_SQL = """
+    SELECT source, COUNT(*) AS count,
+           MIN(created) AS oldest, MAX(created) AS newest
+      FROM photos
+     GROUP BY source
+     ORDER BY source
+"""
+
+
+@dataclass(frozen=True)
+class Source:
+    """One source of the library: which collection it is and how much it holds."""
+
+    name: str
+    count: int
+    oldest: str | None
+    newest: str | None
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "name": self.name,
+            "count": self.count,
+            "oldest": self.oldest,
+            "newest": self.newest,
+        }
+
+
+@dataclass(frozen=True)
+class Event:
+    """One event of the indexed structure: the photos of one folder branch."""
+
+    name: str  # "" is the group of photos with no event
+    count: int
+    oldest: str | None
+    newest: str | None
+    # the source(s) the event's kept photos come from, comma-separated; an event
+    # can span sources when the same name exists in more than one collection
+    sources: str = ""
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "name": self.name,
+            "count": self.count,
+            "oldest": self.oldest,
+            "newest": self.newest,
+            "sources": self.sources,
+        }
+
+
+class Sources:
+    """The Sources tab's data and the "play this event" request."""
+
+    def __init__(self, index: str | Path | None = None) -> None:
+        self._index = Path(index or _default_index())
+
+    # ------------------------------------------------------------------ reading
+
+    def overview(self) -> dict[str, object]:
+        """Everything the tab shows, in one payload.
+
+        An index that cannot be read (missing, still being created, or locked by
+        the engine) yields an empty tab and a note rather than a broken page.
+        """
+        try:
+            # ``closing`` -- a bare ``with <connection>`` is a *transaction*
+            # context (commit/rollback), not a close, so it would leak one
+            # connection per read of the tab
+            with closing(self._connect()) as connection:
+                events = [_event(row) for row in connection.execute(EVENTS_SQL)]
+                sources = [_source(row) for row in connection.execute(SOURCES_SQL)]
+        except sqlite3.Error as error:
+            logger.info("cannot read the photo index %s: %s", self._index, error)
+            return {
+                "sources": [],
+                "events": [],
+                "total": 0,
+                "focus": self._focus_dict(),
+                "excluded": self._excluded_list(),
+                "error": str(error),
+            }
+        return {
+            "sources": [source.as_dict() for source in sources],
+            "events": [event.as_dict() for event in events],
+            "total": sum(event.count for event in events),
+            "focus": self._focus_dict(),
+            "excluded": self._excluded_list(),
+        }
+
+    def _connect(self) -> sqlite3.Connection:
+        """A read-only connection: the engine owns the index's writes."""
+        connection = sqlite3.connect(
+            f"file:{self._index}?mode=ro", uri=True, timeout=BUSY_TIMEOUT_SECONDS
+        )
+        connection.execute("PRAGMA query_only = ON")
+        return connection
+
+    # -------------------------------------------------------------------- focus
+
+    def focus(self) -> EventFocus | None:
+        """The event being shown alone right now, if any."""
+        return read_focus()
+
+    def _focus_dict(self) -> dict[str, str] | None:
+        focus = read_focus()
+        return {"event": focus.event, "label": focus.label} if focus else None
+
+    def play(self, event: str | None) -> None:
+        """Show only ``event``; ``None`` shows the whole library again."""
+        if event is None:
+            clear_focus()
+            logger.info("sources: back to the whole library")
+            return
+        write_focus(event)
+        logger.info("sources: showing only the event %r", event)
+
+    # -------------------------------------------------------------- exclusions
+
+    def excluded(self) -> frozenset[str]:
+        """The events the owner has hidden; empty when nothing is hidden."""
+        return read_excluded()
+
+    def _excluded_list(self) -> list[dict[str, str]]:
+        """The hidden events as the tab shows them, in name order."""
+        return [{"name": name, "label": name or UNNAMED_LABEL} for name in sorted(read_excluded())]
+
+    def hide(self, event: str) -> None:
+        """Stop drawing ``event``; the frame goes on with the rest of the library.
+
+        Persistent by design: the choice outlives a reboot, unlike the focus.
+        Raises ``OSError`` when the list cannot be written -- a full or worn card
+        is a real failure here, and the caller answers the phone with it.
+        """
+        add_exclusion(event)
+        logger.info("sources: hiding the event %r", event)
+        # a focus on the event that was just hidden is over -- the ordering
+        # plugin would drop it on the next photo change, the tab reports it now
+        if (focus := read_focus()) is not None and focus.event == event:
+            clear_focus()
+
+    def show(self, event: str) -> None:
+        """Draw ``event`` again."""
+        remove_exclusion(event)
+        logger.info("sources: showing the event %r again", event)
+
+    def index_path(self) -> Path:
+        """Where the tab reads the index from (logged at start-up)."""
+        return self._index
+
+
+#: One row of the sources query: name, how much of the library, its date span.
+Row = tuple[str, int, str | None, str | None]
+#: One row of the events query: the above plus the comma-separated source(s).
+EventRow = tuple[str, int, str | None, str | None, str | None]
+
+
+def _event(row: EventRow) -> Event:
+    name, count, oldest, newest, sources = row
+    return Event(name=name, count=count, oldest=oldest, newest=newest, sources=sources or "")
+
+
+def _source(row: Row) -> Source:
+    name, count, oldest, newest = row
+    return Source(name=name, count=count, oldest=oldest, newest=newest)
+
+
+def _default_index() -> Path:
+    return Path(os.environ.get(INDEX_ENV) or DEFAULT_INDEX)

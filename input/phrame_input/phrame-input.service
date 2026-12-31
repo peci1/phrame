@@ -1,0 +1,32 @@
+[Unit]
+Description=phrame input daemon (physical buttons / touch -> slideshow control)
+# Design rationale: docs/adr/ in the repository (FR-11: the input profile and
+# the engine REST control plane).
+After=multi-user.target
+
+[Service]
+Type=simple
+User=phrame
+# On Trixie, RPi.GPIO is backed by lgpio (python3-rpi-lgpio), and importing it
+# -- which the TPhat backend does via the touchphat/cap1xxx libraries -- creates
+# .lgd-nfy* notification pipes in the current working directory; the default CWD
+# (/) is not writable by the service user, so the import fails and the TPhat
+# backend dies. Run from the service user's home directory (writable; a leftover
+# pipe from a previous run is reused safely). Same fix as phrame-power.service;
+# the pipe is a FIFO (a pipe node, not data), so it costs no SD writes.
+WorkingDirectory=/var/lib/phrame
+# input.phrame_input is importable once the deployment puts the repo on
+# PYTHONPATH (the drop-in setup.sh writes); see docs/deploy.md. It runs from the
+# production venv like every other phrame daemon -- one interpreter for the whole
+# product -- and gets pyyaml (the device profile) and the profile's backend
+# library (smbus for the TPhat board, evdev for a touch screen) from
+# deploy/device/requirements.txt, not from apt.
+# The engine REST API must be reachable: the executor calls it per button press
+# and skips a press the frame is too busy for (409), so starting before the
+# engine is up is harmless.
+ExecStart=/opt/phrame/venv/bin/python -m input.phrame_input --profile /var/lib/phrame/profile.yaml
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=phrame.target

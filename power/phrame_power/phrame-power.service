@@ -1,0 +1,31 @@
+[Unit]
+Description=phrame power switch (graceful shutdown on the power button)
+# Design rationale: docs/adr/ in the repository (SD-write budget and the
+# graceful-shutdown circuit schematic, doc/circuit-*.circuitjs.txt).
+After=multi-user.target
+
+[Service]
+Type=simple
+User=phrame
+# On Trixie, RPi.GPIO is backed by lgpio (python3-rpi-lgpio), and importing it
+# creates .lgd-nfy* notification pipes in the current working directory; the
+# default CWD (/) is not writable by the service user, so the import fails.
+# Run from the service user's home directory (writable; a leftover pipe from a
+# previous run is reused safely -- verified on the frame).
+WorkingDirectory=/var/lib/phrame
+# power.phrame_power is importable once the deployment puts the repo on
+# PYTHONPATH (the drop-in setup.sh writes); see docs/deploy.md. It runs from the
+# production venv like every other phrame daemon and gets RPi.GPIO (rpi-lgpio)
+# from deploy/device/requirements.txt, not from apt.
+ExecStart=/opt/phrame/venv/bin/python -m power.phrame_power
+Restart=on-failure
+RestartSec=5
+# The power button must not be able to take the frame down on a glitch: the
+# daemon debounces and requires a sustained hold (see phrame_power.switch).
+# Shutdown goes through a narrow sudoers rule, not root; the rule must name
+# the same systemctl path the daemon resolves at runtime (usrmerge differs
+# between Debian releases):
+#   phrame ALL=(root) NOPASSWD: /usr/bin/systemctl poweroff
+
+[Install]
+WantedBy=phrame.target

@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>phrame &mdash; Wi-Fi setup</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 2rem auto; max-width: 26rem;
+         padding: 0 1rem; background: #14161a; color: #e8e8e8; }
+  h1 { font-size: 1.3rem; }
+  p.note { color: #9aa0a6; font-size: .9rem; }
+  label { display: block; margin-top: 1.1rem; font-size: .95rem; }
+  input { width: 100%; box-sizing: border-box; margin-top: .35rem; padding: .65rem;
+          font-size: 1rem; border-radius: .5rem; border: 1px solid #3c4043;
+          background: #1f2126; color: #e8e8e8; }
+  button { margin-top: 1.4rem; width: 100%; padding: .8rem; font-size: 1.05rem;
+           border: 0; border-radius: .5rem; background: #f2b705; color: #14161a;
+           font-weight: 600; }
+</style>
+</head>
+<body>
+<h1>Connect phrame to Wi-Fi</h1>
+<p class="note">Enter your home Wi-Fi below. The frame will connect and start
+showing your photos.</p>
+<form method="post" action="/connect">
+  <label>Network name (SSID)
+    <input name="ssid" list="networks" autocomplete="off" autocapitalize="none"
+           required autofocus>
+    <datalist id="networks">
+{{NETWORK_OPTIONS}}
+    </datalist>
+  </label>
+  <label>Password
+    <input type="password" name="password" autocomplete="off">
+  </label>
+  <button type="submit">Connect</button>
+</form>
+</body>
+</html>

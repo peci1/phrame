@@ -1,0 +1,29 @@
+[Unit]
+Description=phrame user-facing web UI (phone control of the slideshow)
+# The user UI is a separate, simplified front-end to the engine's own admin
+# WebUI (task 6): it shows the currently displayed photo with previous /
+# play-pause / next / interval controls and swipe navigation, in Czech, plus the
+# frame's Wi-Fi and its sources/events. It drives the slideshow through the
+# engine's localhost REST API, so it is ordered after the engine (it still serves
+# -- degraded -- if the engine is not up yet).
+After=phrame-engine.service
+
+[Service]
+Type=simple
+User=phrame
+# webui.phrame_webui is importable once the deployment puts the repo on
+# PYTHONPATH (the path drop-in setup.sh writes); see docs/deploy.md. It runs from
+# the production venv like every other phrame daemon -- one interpreter for the
+# whole product. Its own code is standard library, but it shares the input
+# daemon's panel statusbar module, which needs nothing extra either.
+# The Sources tab writes the "show only this event" request to /run/phrame
+# (plugins/phrame_common/focus.py), which the engine's ordering plugin reads.
+# /run is not writable by this user, so systemd creates and owns the directory --
+# declared on both units, so it lives while either side runs.
+RuntimeDirectory=phrame
+ExecStart=/opt/phrame/venv/bin/python -m webui.phrame_webui
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=phrame.target

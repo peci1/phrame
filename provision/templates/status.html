@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>phrame &mdash; connecting</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 2rem auto; max-width: 26rem;
+         padding: 0 1rem; background: #14161a; color: #e8e8e8; text-align: center; }
+  h1 { font-size: 1.2rem; }
+  p { color: #9aa0a6; }
+  a { color: #f2b705; }
+</style>
+</head>
+<body>
+<h1 id="title">Connecting&hellip;</h1>
+<p id="message">The frame is joining your network. This takes a few seconds.</p>
+<p id="again" hidden><a href="/">Try another network</a></p>
+<script>
+async function poll() {
+  try {
+    const response = await fetch("/status", {cache: "no-store"});
+    const status = await response.json();
+    const title = document.getElementById("title");
+    const message = document.getElementById("message");
+    if (status.state === "failed") {
+      title.textContent = "Could not connect";
+      message.textContent = status.message ||
+        "Check the network name and password, then try again.";
+      document.getElementById("again").hidden = false;
+      return;
+    }
+    if (status.state === "connecting") {
+      setTimeout(poll, 2000);
+      return;
+    }
+    title.textContent = "Connected!";
+    message.textContent = "The frame is switching to your network and will " +
+      "start showing your photos. You can close this page.";
+  } catch {
+    // The AP went away mid-attempt: either the frame connected (good) or
+    // the attempt dropped it and it is coming back. One more look.
+    setTimeout(poll, 3000);
+  }
+}
+poll();
+</script>
+</body>
+</html>

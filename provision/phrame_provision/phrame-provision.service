@@ -1,0 +1,32 @@
+# First-boot Wi-Fi provisioning: access point + captive portal + panel QR
+# (ADR 0005). One-shot root service ordered before the engine: while it runs
+# it owns the panel (the QR), and the engine takes over the moment it exits.
+# It disables itself once provisioning completes, so a provisioned frame
+# never runs it again and Wi-Fi changes go through the engine's web UI.
+#
+# Runs through deploy/device/phrame-provision.sh, which picks the interpreter:
+# the product venv once the application is installed, the system python on a
+# frame that has never had one. That second branch is what makes a
+# factory-fresh frame work at all -- this unit runs *before* the bootstrap that
+# builds the venv, and provisioning is what brings the network up so the
+# bootstrap can pull the repository. Both customise.sh (the image) and setup.sh
+# (a live frame) install this unit; both put the tree on /opt/phrame/src.
+[Unit]
+Description=phrame first-boot Wi-Fi provisioning (AP + captive portal)
+After=NetworkManager.service
+# Before the engine, whose QR-free startup it would otherwise race for the
+# panel, and before the bootstrap, which needs the network this unit provides.
+# phrame-bootstrap.service also says Wants=/After= this unit; the pair is
+# deliberate, so the order holds whichever unit systemd pulls in first.
+Before=phrame-engine.service phrame-bootstrap.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/phrame-provision.sh
+Environment=PYTHONPATH=/opt/phrame/src
+# The portal wait is bounded by the service itself (PORTAL_TIMEOUT per
+# visit); systemd must not kill it mid-wait.
+TimeoutStartSec=infinity
+
+[Install]
+WantedBy=phrame.target

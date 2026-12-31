@@ -1,0 +1,45 @@
+# phrame input device profile -- template.
+#
+# Copy to profile.yaml on the device (profile.yaml is per-device and must not
+# be committed) and adjust. The input daemon reads this to decide which
+# hardware drives it and how keys/zones map to actions. See
+# input/phrame_input/profile.py for the schema.
+
+# "tphat" (button board) and/or "touch" (tap zones on the screen); one name
+# or a list -- the frames carry both, and both can run at the same time (their
+# keys never collide: buttons vs zone names).
+backend: [tphat, touch]
+
+# Display width in pixels; normalises a tap's x coordinate into a zone. The
+# product's panel is 1024x600; adjust for a different panel.
+display_width: 1024
+
+# The touch screen's input device (backend: touch). Leave unset to detect the
+# first /dev/input/event* that looks like a touch screen (the USB screen's
+# node can move between boots).
+# touch_device: /dev/input/event1
+
+# Ignore any event within this many milliseconds of the previous accepted
+# action, so a bouncing button or a double tap cannot fire twice.
+debounce_ms: 300
+
+# Key/zone -> action. Actions: next, prev, play_pause, qr, delay, random,
+# focus_event, wifi_ap.
+# Each key here overrides the backend's default for that key; keys you leave
+# out keep their defaults (see profile.py) -- so a bindings block listing only
+# the buttons still leaves the touch zones working.
+bindings:
+  Enter: next
+  Back: prev
+  A: play_pause
+  B: delay
+  C: focus_event   # play the event of the photo on screen (again to go back)
+  D: qr            # holding D re-provisions Wi-Fi (a long-press binding)
+
+# Touch zones (backend: touch): vertical strips as fractions of the
+# display width. Left = prev, centre = play/pause, right = next (the legacy
+# touchscreen-control.py layout).
+touch_zones:
+  - {name: left, lo: 0.0, hi: 0.33}
+  - {name: center, lo: 0.33, hi: 0.66}
+  - {name: right, lo: 0.66, hi: 1.0}
