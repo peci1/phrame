@@ -1,0 +1,35 @@
+[Unit]
+Description=phrame pre-convert watcher (converts photos ahead of time, on its own)
+# The watcher is normally a background thread of the ePiframe service; this
+# unit runs it as its own service instead (the plugin's in_service = 0), so
+# the conversions get their own restart policy and run nice: a conversion
+# yields the CPU to the photo change instead of competing with it. Design
+# rationale: docs/adr/0016 (the pre-convert cache), docs/adr/0018 (the
+# SD-write budget) and docs/adr/0019 (the watcher as its own service).
+After=network.target
+
+[Service]
+Type=simple
+User=phrame
+Group=phrame
+# The same environment as phrame-engine.service: the watcher reads the frame's
+# config.cfg, the photo index and the plugin tree, and writes the pre-convert
+# cache under the data directory. PYTHONPATH makes the plugin package itself
+# importable for `python -m phrame_preconvert`.
+WorkingDirectory=/var/lib/phrame/data
+Environment=EPIFRAME_CONFIG_DIR=/var/lib/phrame/config
+Environment=EPIFRAME_DATA_DIR=/var/lib/phrame/data
+Environment=EPIFRAME_PLUGINS_DIR=/opt/phrame/plugins
+Environment=PYTHONPATH=/opt/phrame/plugins
+Environment=PATH=/opt/phrame/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=/opt/phrame/venv/bin/python -m phrame_preconvert
+Restart=on-failure
+RestartSec=10
+# bulk work: the nicest priority keeps the photo change (and the whole frame)
+# responsive while the watcher fills the cache
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+
+[Install]
+WantedBy=phrame.target

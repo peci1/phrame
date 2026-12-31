@@ -1,0 +1,67 @@
+[General]
+
+# Enable the plugin.
+# Default: 1 (on)
+is_enabled=1
+
+# Caption font size in pixels.
+# Default: 32
+font_size=32
+
+# How the caption is placed: auto (a landscape photo gets the caption as one
+# line over the photo, a portrait one gets the event's levels one per line),
+# stripe or overlay.
+# The landscape look is `stripe`: one line (event left, date right) over the
+# full-size photo, on a translucent dark band (see stripe_alpha).
+# Default: auto
+layout=auto
+
+# Which edge an overlay caption sits on: top (the look of the original frames'
+# captions) or bottom. Ignored by the stripe layout, which is always on top.
+# Default: top
+vertical=top
+
+# Where the caption sits along that edge: left, center or right.
+# Default: left
+position=left
+
+# Caption text and outline (stroke) colours.
+# Default: yellow / black
+font_color=yellow
+outline_color=black
+
+# Outline (stroke) width in pixels; 0 disables the outline.
+# Default: 2
+stroke_width=2
+
+# Distance from the panel edge, kept clear of the mount.
+# Default: 12
+margin=12
+
+# Extra pixels between two caption lines when it folds.
+# Default: 4
+line_spacing=4
+
+# Bold caption text (more readable over bright photos).
+# Default: 1 (on)
+bold=1
+
+# The opacity of the dark band behind a landscape caption, 0-255 (102 is 40 %).
+# It darkens the photo under the text so the caption stays readable over a bright
+# sky; 0 turns the band off entirely.
+# Default: 102
+stripe_alpha=102
+
+# Folder names never treated as the event (comma separated, case-insensitive).
+# Keep in sync with the phrame ordering plugin so captions and batches agree.
+# Default: DCIM,photos
+event_ignore=DCIM,photos
+
+# How the folders carry the event: path (all of them, outermost first, joined
+# with " - ", e.g. "Martin - Slovensko"), last (the deepest) or a 1-based level.
+# Default: path
+event_depth=path
+
+# Folder=Event Name overrides (comma separated).
+# Default: (empty)
+event_overrides=
