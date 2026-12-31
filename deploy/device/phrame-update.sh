@@ -18,13 +18,21 @@
 # which would replace the phrame fork. check_new_version=0 keeps the upstream
 # offer out of the WebUI.
 #
+# The fleet configuration is a *second*, independently signed release channel:
+# the fleet-config repo (phrame-fleet-config) carries its own signed v* tags,
+# pulled, verified with the same signing infrastructure and applied on every
+# run -- so a config-only change reaches the frames without a new app tag.
+#
 # Environment:
 #   PHRAME_CONFIG_REPO      config repo to pull from (default: this fleet's,
 #                           over SSH -- the repo is private)
 #   PHRAME_CONFIG_VERSION   tag to pin to, or `latest` for the newest signed
 #                           v* tag (default: latest)
-#   PHRAME_DEPLOY_KEY       read-only SSH deploy key for the private repo
-#                           (default: /etc/phrame/deploy_key)
+#   PHRAME_FLEET_REPO       fleet-config repo (default: over SSH -- private)
+#   PHRAME_FLEET_VERSION    fleet-config tag to pin to, or `latest` (default)
+#   PHRAME_DEPLOY_KEY       read-only SSH deploy key for the private repos
+#                           (default: /etc/phrame/deploy_key; the same key can
+#                           be registered on both repos as deploy keys)
 #   PHRAME_HEALTH_WINDOW    seconds the health gate waits (default: 300)
 #
 # usage: phrame-update.sh [--dry-run]
@@ -32,6 +40,8 @@ set -euo pipefail
 
 REPO="${PHRAME_CONFIG_REPO:-git@github.com:peci1/phrame.git}"
 VERSION="${PHRAME_CONFIG_VERSION:-latest}"
+FLEET_REPO="${PHRAME_FLEET_REPO:-git@github.com:peci1/phrame-fleet-config.git}"
+FLEET_VERSION="${PHRAME_FLEET_VERSION:-latest}"
 HEALTH_WINDOW="${PHRAME_HEALTH_WINDOW:-300}"
 # Read-only SSH deploy key for the private config repo (the frame cannot pull
 # anonymously). Placed on the device at imaging time, never committed; see
@@ -51,6 +61,9 @@ APP_DIR=/opt/phrame
 CURRENT="${APP_DIR}/current"
 STATE=/var/lib/phrame/updater
 REPO_DIR="${STATE}/repo"
+# The fleet-config checkout: its own repository, kept separate from the app
+# checkout (the two release channels move independently).
+FLEET_REPO_DIR="${STATE}/fleet"
 FAILED="${STATE}/failed"
 # The updater runs as root while the state directory belongs to the service
 # user, and git refuses to touch a repository whose owner differs ("detected
@@ -58,9 +71,11 @@ FAILED="${STATE}/failed"
 # created by an earlier run. Trust it for this process only, through git's
 # environment configuration: it leaves no global config behind and works no
 # matter which user the unit runs as.
-export GIT_CONFIG_COUNT=1
+export GIT_CONFIG_COUNT=2
 export GIT_CONFIG_KEY_0=safe.directory
 export GIT_CONFIG_VALUE_0="${REPO_DIR}"
+export GIT_CONFIG_KEY_1=safe.directory
+export GIT_CONFIG_VALUE_1="${FLEET_REPO_DIR}"
 # Update logs go to a tmpfs, never to the SD card (ADR 0018): the build and
 # install output is verbose and belongs in RAM for the duration of the run, so
 # a failed update can still be diagnosed with `tail`. /run is volatile, which
@@ -70,6 +85,41 @@ MARKER=PHRAME_RELEASE          # file inside a release: version + commit
 
 log() { echo "phrame-update: $*"; }
 fail() { log "FAIL: $*"; exit 1; }
+
+# --- fleet configuration (a second, independently signed release channel) ------
+# The fleet-config repo (phrame-fleet-config) carries its own signed v* tags.
+# Pulling, verifying and applying it is independent of the application release:
+# a config-only change (a new Drive folder, a new frame, a renamed hostname)
+# reaches the frames on the next timer tick without a new app tag.
+#
+# The tools come from the *verified app checkout* (this script runs
+# ${REPO_DIR}/deploy/signing/verify.sh and ${REPO_DIR}/deploy/
+# apply_fleet_config.py), and the trusted key is the one pinned on the device
+# (/etc/phrame/minisign.pub) -- the config channel reuses the code repo's
+# signing infrastructure end to end. Best-effort: a fleet-config problem is
+# logged, never fails the run.
+update_fleet_config() {
+    local target="${FLEET_VERSION}"
+    if [[ "${target}" == "latest" ]]; then
+        target="$(git ls-remote --tags --refs "${FLEET_REPO}" 'refs/tags/v*' \
+            | sed 's|.*refs/tags/||' | sort -V | tail -1)"
+    fi
+    [[ -n "${target}" ]] || { log "no v* tag in ${FLEET_REPO}; fleet config not applied"; return 1; }
+    if [[ ! -d "${FLEET_REPO_DIR}/.git" ]]; then
+        git clone --quiet "${FLEET_REPO}" "${FLEET_REPO_DIR}"
+    fi
+    git -C "${FLEET_REPO_DIR}" fetch --quiet --tags origin
+    # Same rule as the app checkout: it exists to be applied from, nothing
+    # else -- discard leftover changes and untracked files.
+    git -C "${FLEET_REPO_DIR}" checkout --quiet --force "refs/tags/${target}"
+    git -C "${FLEET_REPO_DIR}" clean --quiet -fdx
+    "${REPO_DIR}/deploy/signing/verify.sh" "${FLEET_REPO_DIR}" "${target}" || return 1
+    if ((DRY_RUN)); then
+        log "dry run: would apply fleet config ${target}"
+        return 0
+    fi
+    python3 "${REPO_DIR}/deploy/apply_fleet_config.py" --fleet-dir "${FLEET_REPO_DIR}"
+}
 
 [[ $(id -u) -eq 0 ]] || fail "must run as root (the update moves /opt/phrame)"
 mkdir -p "${STATE}" "${LOG_DIR}"
@@ -109,6 +159,17 @@ TARGET_COMMIT="$(git rev-parse HEAD)"
 
 ./deploy/signing/verify.sh "${REPO_DIR}" "${VERSION}" ||
     fail "signature verification failed for ${VERSION}; not applying anything"
+
+# The fleet-config channel runs on *every* cycle -- including the
+# already-current, forward-only-refused and rollback paths below -- because it
+# is independent of the application release. Applied before the build so a
+# config-only change lands without touching the app at all.
+if command -v python3 >/dev/null && python3 -c 'import yaml' 2>/dev/null; then
+    update_fleet_config ||
+        log "WARNING: fleet configuration not applied; the run continues"
+else
+    log "WARNING: python3/PyYAML unavailable; skipping fleet configuration"
+fi
 
 # --- what is installed? ---------------------------------------------------------
 INSTALLED_REV=""
@@ -195,16 +256,8 @@ done
 
 if ((healthy)); then
     log "${VERSION} installed and healthy; update committed"
-    # Fleet configuration (hostname, Wi-Fi, centrally managed sources) rides the
-    # same verified checkout. Applied AFTER the app committed, so a fleet-config
-    # problem can never roll back a good application update; a failure here is
-    # logged but does not fail the update.
-    if command -v python3 >/dev/null && python3 -c 'import yaml' 2>/dev/null; then
-        python3 deploy/fleet/apply_fleet_config.py ||
-            log "WARNING: fleet configuration apply failed (app update still committed)"
-    else
-        log "WARNING: python3/PyYAML unavailable; skipping fleet configuration"
-    fi
+    # (Fleet configuration is a separate channel and was already applied above,
+    # independently of this application release.)
     exit 0
 fi
 

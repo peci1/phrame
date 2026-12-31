@@ -1,12 +1,12 @@
-"""Fleet configuration applier (``deploy/fleet/apply_fleet_config.py``).
+"""Fleet configuration applier (``deploy/apply_fleet_config.py``).
 
 The applier reconciles a frame's centrally managed configuration (hostname,
-Wi-Fi, photo sources) from ``deploy/fleet/fleet.yml`` +
-``deploy/fleet/devices/<hostname>.yml``. These tests cover the pure logic --
-the deep merge and the comment-preserving INI editing -- plus source
-reconciliation against a temporary config.cfg. The hostname/Wi-Fi steps shell
-out to ``hostnamectl``/``nmcli`` and are covered by the on-frame check, not
-here.
+Wi-Fi, photo sources) from the fleet-config repository (phrame-fleet-config,
+checked out gitignored at ``deploy/fleet/``): ``fleet.yml`` +
+``devices/<hostname>.yml``. These tests cover the pure logic -- the deep
+merge and the comment-preserving INI editing -- plus source reconciliation
+against a temporary config.cfg. The hostname/Wi-Fi steps shell out to
+``hostnamectl``/``nmcli`` and are covered by the on-frame check, not here.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[2]
-_APPLIER = ROOT / "deploy" / "fleet" / "apply_fleet_config.py"
+_APPLIER = ROOT / "deploy" / "apply_fleet_config.py"
 
 
 def _load_applier() -> Any:
@@ -144,31 +144,7 @@ class TestReconcileSources:
         applier.reconcile_sources({"local": {"path": "/p"}}, path, dry_run=True)
         assert path.read_text() == before
 
-
-class TestShippedFiles:
-    """The committed fleet files must parse and carry no secrets."""
-
-    def test_fleet_yml_parses(self) -> None:
-        import yaml
-
-        fleet = yaml.safe_load((ROOT / "deploy" / "fleet" / "fleet.yml").read_text())
-        assert "sources" in fleet
-        assert fleet["sources"]["drive"]["key_file"].endswith("drive_key.json")
-
-    def test_device_files_parse_and_have_hostname(self) -> None:
-        import yaml
-
-        devices = ROOT / "deploy" / "fleet" / "devices"
-        files = sorted(devices.glob("*.yml"))
-        assert files, "expected at least one device file"
-        for file in files:
-            data = yaml.safe_load(file.read_text()) or {}
-            assert data.get("hostname"), f"{file.name} has no hostname"
-            assert file.stem == data["hostname"], f"{file.name} must be named after its hostname"
-
-    def test_no_secrets_in_fleet_files(self) -> None:
-        for file in list((ROOT / "deploy" / "fleet").rglob("*.yml")):
-            text = file.read_text()
-            # a psk_file *path* is fine; an actual passphrase/key value is not
-            assert "password:" not in text.lower(), f"{file.name} carries a password"
-            assert "BEGIN PRIVATE KEY" not in text, f"{file.name} carries a key"
+    def test_default_fleet_dir_is_the_sibling_checkout(self) -> None:
+        # the applier ships with the code repo; the configuration data lives in
+        # the gitignored deploy/fleet checkout next to it
+        assert applier.FLEET_DIR == ROOT / "deploy" / "fleet"

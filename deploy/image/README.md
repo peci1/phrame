@@ -48,8 +48,13 @@ rootfs (ADR 0010).
 3. Seed the application slot (`/opt/phrame/current`) from a signed release
    artifact -- the engine + plugins + the patch series (the engine updater
    maintains it afterwards; ADR 0004).
-4. Place the per-device files that must not be committed: the SSH key, the
-   device id / hostname, and the input `profile.yaml`.
+4. Generate the boot-partition files with
+   `generate_user_data.py <hostname>` -- hostname, SSH keys and the Drive key
+   come from the `phrame-fleet-config` repo (`fleet.yml` +
+   `devices/<hostname>.yml` + the age-encrypted `secrets/`); see
+   `docs/build-image.md` and the fleet repo's README. The input
+   `profile.yaml` is copied on by hand when the frame is not the default
+   TPhat layout.
 5. First boot: provisioning takes over if no Wi-Fi is configured (QR + captive
    portal); otherwise the engine starts. See `docs/deploy.md`.
 

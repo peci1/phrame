@@ -63,31 +63,45 @@ can be posted to a family and left alone.
    `deploy/vendor/README.md`); the `dtparam=i2c_arm=on` line above is the one
    boot-partition piece they need.
 
-5. **Place the per-device files** that must never be committed. The easiest way
-   is cloud-init `write_files` (what the owner used for the previous frame); a
-   commented, ready-to-edit template is
-   [`deploy/image/user-data.example.yaml`](../deploy/image/user-data.example.yaml)
-   -- copy it to the boot partition as `user-data` and fill in the keys. Keep
-   the YAML valid: a parse error makes cloud-init skip the *whole* file
-   silently (no SSH key, no hostname, no per-device files, no error on the
-   panel). Each file can also be copied on after first boot:
-   - the SSH authorised key (or let cloud-init/`userconf.txt` do it),
-   - the **Drive service-account key** at `/var/lib/phrame/drive_key.json`,
-     mode `0600`, owned by `phrame` -- the fleet config references it by this
-     path (`sources.drive.key_file`), so it must exist before the Drive source
-     can sync,
-   - optionally the **Wi-Fi passphrase** at `/var/lib/phrame/wifi.psk` (only if
-     the frame's `deploy/fleet/devices/<hostname>.yml` manages Wi-Fi centrally;
-     otherwise Wi-Fi comes from cloud-init),
-   - the input `profile.yaml` (copy `input/profile.example.yaml`) if the frame
-     is not the default TPhat layout.
+5. **Generate the boot-partition files** -- never hand-edit them. With the
+   frame in the fleet config (step 6) and the fleet secrets in place (the
+   `phrame-fleet-config` README documents the one-time age setup):
+
+   ```sh
+   python3 deploy/image/generate_user_data.py <hostname> \
+       --out-dir /mnt/phrame-boot
+   ```
+
+   [`deploy/image/generate_user_data.py`](../deploy/image/generate_user_data.py)
+   builds `user-data` from `fleet.yml` + `devices/<hostname>.yml` (hostname,
+   the owner's SSH keys, the sudoers drop-in, and the pinned release-signing
+   public key `signing.minisign_pub` at `/etc/phrame/minisign.pub` -- the
+   trust anchor `deploy/signing/verify.sh` prefers over the key shipped in
+   this repo, see `docs/deploy.md`) and embeds the Drive
+   service-account key decrypted from `secrets/drive_key.json.age` at
+   `/var/lib/phrame/drive_key.json` (0600, owned by `phrame` -- the fleet
+   config references it by this path, `sources.drive.key_file`). When the
+   device file sets `wifi.ssid` it also emits `network-config` (the Wi-Fi,
+   from `secrets/wifi-<ssid>.psk.age`) and a `wifi-psk` file for
+   `/var/lib/phrame/wifi.psk`; without either, Wi-Fi comes from the
+   first-boot provisioning portal instead. The decryption identity comes from
+   `PHRAME_AGE_KEY` or the system keyring. Generation is what removes the
+   failure class the old hand-edited template had: a parse error in a
+   hand-written `user-data` makes cloud-init skip the *whole* file silently
+   (no SSH key, no hostname, no per-device files, no error on the panel) --
+   regenerate instead of editing.
+
+   The input `profile.yaml` (copy `input/profile.example.yaml`) is the one
+   per-device file left to copy on by hand, if the frame is not the default
+   TPhat layout.
 
    The application itself is **not** seeded here: the image ships a first-boot
    bootstrap (below) that installs it, so there is no manual slot-seeding step.
 
-6. **Add the frame to the fleet config** in the repo: copy
-   `deploy/fleet/devices/phrame-fd44bf.yml` to `deploy/fleet/devices/<hostname>.yml`,
-   set its `hostname` and Drive folders, commit and cut a signed release. The
+6. **Add the frame to the fleet config** in the `phrame-fleet-config` repo
+   (checked out gitignored at `deploy/fleet/`; see its README): copy
+   `devices/phrame-fd44bf.yml` to `devices/<hostname>.yml`, set its `hostname`
+   and Drive folders, commit. Step 5's generator needs this file, and the
    bootstrap/update applies it once the frame is up.
 
 7. **Boot** *(hardware)*. On first boot:
@@ -110,10 +124,11 @@ can be posted to a family and left alone.
 
 The intended zero-training flow for a new frame:
 
-1. Image the card (steps 1-4) and place the per-device files (step 5): the Drive
-   key, the SSH key, optionally the Wi-Fi passphrase.
-2. Add the frame to the fleet config (`deploy/fleet/devices/<hostname>.yml`),
-   commit and cut a signed release (step 6).
+1. Add the frame to the fleet config (`devices/<hostname>.yml` in the
+   `phrame-fleet-config` repo), commit (step 6).
+2. Image the card (steps 1-4) and generate the boot files onto the boot
+   partition (step 5): `generate_user_data.py <hostname>` -- hostname, SSH
+   keys, the pinned signing key, Drive key, optionally the Wi-Fi.
 3. Power on.
 4. On the panel: a QR code + captive portal appears (if no Wi-Fi yet).
 5. From a phone: join the frame's AP, fill in the home Wi-Fi.
@@ -142,9 +157,11 @@ No keyboard, no monitor beyond the panel, no terminal.
   revision and A/B-swaps it behind a health gate (`deploy/device/
   phrame-update.sh`). A first-boot `phrame-bootstrap.service` (baked into the
   image) runs the same path once to install the application.
-- Per-frame identity, Wi-Fi and centrally managed sources live in
-  `deploy/fleet/` (see `docs/deploy.md`); secrets (the Drive key, a Wi-Fi
-  passphrase) are placed on the device at imaging time and referenced by path,
-  never committed.
-- Everything a device needs lives in this repo; a third party can rebuild a
-  frame end to end (FR-14).
+- Per-frame identity, Wi-Fi and centrally managed sources live in the
+  `phrame-fleet-config` repo, checked out gitignored at `deploy/fleet/`
+  (see `docs/deploy.md` and the fleet repo's README); secrets (the Drive key,
+  a Wi-Fi passphrase) are age-encrypted blobs in that repo's `secrets/`,
+  decrypted only on the build host at imaging time and placed on the device
+  by the generated `user-data` -- plaintext never enters any repo.
+- Everything a device needs lives in this repo (plus the `phrame-fleet-config`
+  repo); a third party can rebuild a frame end to end (FR-14).

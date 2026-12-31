@@ -12,6 +12,10 @@ htmlcov/
 dist/
 build/
 
+# Fleet configuration lives in its own repository (phrame-fleet-config),
+# checked out here; it is a nested git repo, never committed from this tree.
+deploy/fleet/
+
 # Secrets and local configuration -- never commit these.
 # NOTE: the original datasources/client_secret.json was committed in the past
 # (still present in git history). Treat that credential as compromised and

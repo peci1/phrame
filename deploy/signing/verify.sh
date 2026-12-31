@@ -15,7 +15,22 @@ REPO_DIR="${1:?usage: verify.sh <repo-dir> <version>}"
 VERSION="${2:?usage: verify.sh <repo-dir> <version>}"
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PUB_KEY="${PHRAME_MINISIGN_PUB:-${HERE}/minisign.pub}"
+# Trust anchor resolution order:
+#   1. $PHRAME_MINISIGN_PUB (operator override / third-party pinning),
+#   2. the key pinned at imaging time (/etc/phrame/minisign.pub, written by
+#      deploy/image/generate_user_data.py from fleet.yml's signing.minisign_pub),
+#   3. the copy shipped in this repository.
+# The in-repo key is only the upstream default: it lives in the very repo being
+# verified, so anyone who can push could swap it -- the pinned key is the one
+# that carries trust. A missing key fails closed either way (nothing applied).
+PUB_KEY="${PHRAME_MINISIGN_PUB:-}"
+if [[ -z "${PUB_KEY}" && -f /etc/phrame/minisign.pub ]]; then
+    PUB_KEY=/etc/phrame/minisign.pub
+fi
+if [[ -z "${PUB_KEY}" ]]; then
+    echo "verify.sh: warning: no pinned key at /etc/phrame/minisign.pub; using the repo copy (upstream default)" >&2
+    PUB_KEY="${HERE}/minisign.pub"
+fi
 MANIFEST="${REPO_DIR}/MANIFEST.json"
 SIGNATURE="${REPO_DIR}/MANIFEST.minisig"
 

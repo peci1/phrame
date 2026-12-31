@@ -41,7 +41,7 @@ jobs:
           pip install yamllint ansible-core
           sudo apt-get update && sudo apt-get install -y shellcheck
       - name: yamllint
-        run: yamllint deploy/ansible/ deploy/fleet/
+        run: yamllint deploy/ansible/
       - name: ansible syntax check
         working-directory: deploy/ansible
         run: |

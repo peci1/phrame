@@ -45,11 +45,42 @@ changes nothing. See `deploy/ansible/site.yml`.
 
 ```sh
 python3 deploy/signing/make-manifest.py --config-version v1.2.3
-minisign -Sm MANIFEST.json -x MANIFEST.minisig   # fleet secret key (never committed)
+deploy/signing/sign-release.sh -x MANIFEST.minisig MANIFEST.json
+#   ^ signs with the fleet secret key from the system keyring (never committed,
+#     never a loose file); see deploy/signing/README.md for the key setup.
 git add MANIFEST.json MANIFEST.minisig && git commit && git tag v1.2.3 && git push --tags
 ```
 
 Frames track `phrame_config_version` (group_vars); bump it to roll out.
+
+### Release signing: the trust anchor
+
+`deploy/signing/verify.sh` verifies every release, but *which* public key it
+trusts is resolved in order:
+
+1. `$PHRAME_MINISIGN_PUB` -- an operator override;
+2. `/etc/phrame/minisign.pub` -- the key **pinned at imaging time**:
+   `fleet.yml`'s `signing.minisign_pub` (a public key, safe to commit) is
+   baked into the boot `user-data` by `deploy/image/generate_user_data.py`;
+3. `deploy/signing/minisign.pub` -- the copy shipped in the code repository.
+
+The in-repo key is only the **upstream default**: it lives in the very repo
+being verified, so it protects against corruption but not against anyone who
+can push. The pinned copy (2) is the real anchor -- trust is provisioned
+outside the channel it verifies, and the failure mode stays fail-safe (no key
+→ verification fails → nothing is applied).
+
+**Forks:** a third party signs their own releases with their own minisign key
+and puts *their* public key in *their* `fleet.yml` -- they never edit
+`deploy/signing/minisign.pub` in the code tree, so their fork stays
+diffable against upstream. A fork that forgets to swap the key simply fails
+verification: annoying, never dangerous.
+
+**The secret half** never lives on the build host as a loose file: it is
+stored in the system keyring (`secret-tool`, items `fleet-minisign-sec` and
+`fleet-minisign-pass`) and `deploy/signing/sign-release.sh` looks it up at
+signing time -- headless builds fall back to `PHRAME_MINISIGN_SEC` /
+`PHRAME_MINISIGN_PASS`. Setup and migration: `deploy/signing/README.md`.
 
 ## Application updates: A/B with a health gate
 
@@ -60,24 +91,32 @@ Frames track `phrame_config_version` (group_vars); bump it to roll out.
 1. **Resolve** the target: `PHRAME_CONFIG_VERSION` (default `latest`, the newest
    signed `v*` tag) or a pinned tag.
 2. **Fetch + verify**: clone/fetch this repository, check out the tag, and run
-   `deploy/signing/verify.sh` (minisign, public key committed). An unverified or
+   `deploy/signing/verify.sh` (minisign; the trusted public key is pinned on
+   the device at imaging time, not taken from the checked-out repo -- see
+   "Release signing: the trust anchor" below). An unverified or
    unsigned revision is never applied.
-3. **Skip if current**: the installed release's marker (`PHRAME_RELEASE`: version
+3. **Fleet config (a second, independent channel)**: the fleet-config repository
+   (`PHRAME_FLEET_REPO`, default `phrame-fleet-config`) is pulled the same way
+   -- newest signed `v*` tag (or `PHRAME_FLEET_VERSION`), checked out to
+   `/var/lib/phrame/updater/fleet`, verified with **this release's**
+   `verify.sh` (same pinned trust anchor) and applied with
+   `deploy/apply_fleet_config.py --fleet-dir`. It runs on *every* cycle,
+   including the already-current and rollback paths below, so a config-only
+   change (a new Drive folder, a new frame) lands without a new app tag. A
+   fleet-config problem is logged but never fails or rolls back the run.
+4. **Skip if current**: the installed release's marker (`PHRAME_RELEASE`: version
    + commit) is compared with the target; a release that failed the health gate
    once is blacklisted (`/var/lib/phrame/updater/failed`) and never retried.
-4. **Forward-only**: the target commit must be a descendant of the installed
+5. **Forward-only**: the target commit must be a descendant of the installed
    commit, so a stale or replayed tag can never downgrade a frame.
-5. **Build + install**: `deploy/build-engine.sh` packs the engine submodule at
+6. **Build + install**: `deploy/build-engine.sh` packs the engine submodule at
    the commit that revision pins; `deploy/device/setup.sh` installs it into a
    fresh `/opt/phrame/releases/<rev>` slot, switches the `current` symlink and
    restarts the services.
-6. **Health gate**: the update only **commits** once the frame is healthy within
+7. **Health gate**: the update only **commits** once the frame is healthy within
    `PHRAME_HEALTH_WINDOW` (engine active, the web API answering, `fim` alive when
    the fim display is on); otherwise the previous symlink is restored, the failed
    release is blacklisted and the frame keeps running the old version (FR-13).
-7. **Fleet config**: after a committed update, `deploy/fleet/apply_fleet_config.py`
-   applies this revision's hostname / Wi-Fi / source configuration (below). A
-   fleet-config problem is logged but never rolls back a good application update.
 
 A frame that was off catches up on its next boot (the timer is `Persistent`), and
 the jitter keeps a fleet from stampeding GitHub.
@@ -88,15 +127,29 @@ is part of the application artifact and ships with it.
 
 ## Fleet configuration: per-device sources, hostname, Wi-Fi
 
-Each frame's identity and its photo sources are configuration **in this
-repository**, so they reach a frame through the same signed update channel -- no
-device interaction, no per-frame SSH:
+Each frame's identity and its photo sources are configuration **in a separate
+repository** (`phrame-fleet-config`), checked out (gitignored) at
+`deploy/fleet/` next to the applier: the applier ships with the code
+repository, the configuration data does not. The fleet repository is also a
+**signed release channel of its own**: every change that should reach running
+frames is cut as a signed `v*` tag, which `phrame-update.sh` / `phrame-
+bootstrap.sh` pull, verify with the same signing infrastructure (same pinned
+trust anchor, same `verify.sh`) and apply -- independently of application
+releases.
 
 ```
-deploy/fleet/
-  fleet.yml                    # fleet-wide defaults (shared sources, Drive key path)
-  devices/<hostname>.yml       # one file per frame: hostname, Wi-Fi, extra Drive folders
+deploy/
   apply_fleet_config.py        # the applier, run by the update + bootstrap
+  image/generate_user_data.py  # imaging-time: fleet + device yml -> boot user-data
+  fleet/                       # the phrame-fleet-config checkout (gitignored)
+    fleet.yml                  # fleet-wide defaults (sources, owner SSH keys,
+                               #   signing.minisign_pub: the pinned trust anchor)
+    devices/<hostname>.yml     # one file per frame: hostname, SSH keys, Wi-Fi,
+                               #   extra Drive folders
+    secrets/                   # age-encrypted blobs: drive_key.json.age,
+                               #   wifi-<network>.psk.age (README.md: how to
+                               #   create and update them)
+    MANIFEST.json(.minisig)    # the signed release descriptor, per tag
 ```
 
 - A frame is identified by its **hostname**; `fleet.yml` applies to every frame,
@@ -104,35 +157,57 @@ deploy/fleet/
 - **Sources** are reconciled into the engine's `config.cfg`. Centrally managed
   Drive folders are **unioned** with what is already configured, so a folder the
   user added in the WebUI is never removed by a fleet push.
-- **No secrets in the repo**: the Drive service-account key and any Wi-Fi
-  passphrase are placed on the device at imaging time and referenced by path
-  (`sources.drive.key_file`, `wifi.psk_file`). The Wi-Fi step never touches a
-  working connection when no passphrase file is present.
+- **No plaintext secrets in the repo**: the Drive service-account key and any
+  Wi-Fi passphrase are age-encrypted blobs in the fleet repo's `secrets/`,
+  decrypted only on the build host at imaging time and placed on the device
+  (by the generated `user-data`, see `docs/build-image.md`); the yml files
+  reference them by path (`sources.drive.key_file`, `wifi.psk_file`). The
+  Wi-Fi step never touches a working connection when no passphrase file is
+  present.
 - **Adding a frame**: copy `devices/phrame-fd44bf.yml` to `<its-hostname>.yml`,
   set its `hostname` and Drive folders, commit and cut a signed release.
 - **Pushing a source to some/all frames**: add the folder id to `fleet.yml`
   (all frames) or to the relevant device file(s) (some frames), commit, tag.
 
+### Cutting a fleet-config release
+
+The release flow is the code repo's, reused end to end (`deploy/signing/`
+README): generate the manifest with the fleet checkout as the described
+repository, sign it with the fleet secret key, commit both and tag:
+
+```sh
+python3 deploy/signing/make-manifest.py --repo-dir deploy/fleet --config-version v1.0.1
+deploy/signing/sign-release.sh -x deploy/fleet/MANIFEST.minisig deploy/fleet/MANIFEST.json
+git -C deploy/fleet add MANIFEST.json MANIFEST.minisig <changed files> \
+    && git -C deploy/fleet commit -m "config release v1.0.1" \
+    && git -C deploy/fleet tag v1.0.1 && git -C deploy/fleet push --tags
+```
+
+Frames pick the newest signed `v*` tag up on their next update cycle (or pin
+`PHRAME_FLEET_VERSION`); an unsigned or mismatched tag is never applied -- the
+failure is logged and the cycle continues.
+
 Screen resolution and the other panel settings are the same for every frame and
 live in the engine's shipped `config.cfg`, not in the fleet files.
 
-## Granting a frame read access to the (private) config repo
+## Granting a frame read access to the (private) repos
 
-The config repo is **private**, so a frame cannot pull it anonymously -- the
-updater and the bootstrap need read access, or no update (app *or* fleet config)
-can ever arrive. The clean way for a headless device is a **read-only SSH deploy
-key**:
+Both repositories (the code repo and the fleet-config repo) are **private**, so
+a frame cannot pull them anonymously -- the updater and the bootstrap need read
+access, or no update (app *or* fleet config) can ever arrive. The clean way for
+a headless device is a **read-only SSH deploy key**:
 
-1. Generate a key pair. One key for the whole fleet is enough -- the repo holds
+1. Generate a key pair. One key for the whole fleet is enough -- the repos hold
    no secrets (the Drive key and Wi-Fi passphrase are referenced by path, never
-   stored), so read access to it is low-risk:
+   stored), so read access to them is low-risk:
 
    ```sh
    ssh-keygen -t ed25519 -N "" -f phrame_deploy -C "phrame fleet (read-only)"
    ```
 
-2. Add `phrame_deploy.pub` to GitHub -> the repo -> **Settings -> Deploy keys**,
-   leaving **"Allow write access" unchecked** (read-only).
+2. Add `phrame_deploy.pub` to GitHub -> **each** repository (the code repo *and*
+   the fleet-config repo) -> **Settings -> Deploy keys**, leaving **"Allow write
+   access" unchecked** (read-only). The same public key can serve both.
 
 3. Place the private key on each frame at `/etc/phrame/deploy_key` (mode 0600,
    owned by root) -- via cloud-init `write_files` at imaging time, or by hand:
@@ -142,7 +217,8 @@ key**:
    ```
 
 4. Nothing else: `phrame-update.sh` / `phrame-bootstrap.sh` pull from
-   `git@github.com:peci1/phrame.git` and pick the key up automatically
+   `git@github.com:peci1/phrame.git` and `git@github.com:peci1/
+   phrame-fleet-config.git` and pick the key up automatically
    (`GIT_SSH_COMMAND`, `StrictHostKeyChecking=accept-new`).
 
 Revoke a frame by removing its deploy key; rotate by adding a new key pair,

@@ -340,8 +340,8 @@ echo "==> configuration"
 # folder). An existing config.cfg is KEPT by default: it carries the frame's
 # Drive key path, its sources and any WebUI setting changes, and an update
 # must not silently reset them. Per-device values are pushed through the
-# fleet config (deploy/fleet/devices/<hostname>.yml -> ansible), not through
-# this file; --force-config overwrites deliberately.
+# fleet config (the phrame-fleet-config repo, devices/<hostname>.yml), not
+# through this file; --force-config overwrites deliberately.
 if [[ -e "${CONFIG_DIR}/config.cfg" ]] && ((FORCE_CONFIG == 0)); then
     echo "    keeping the existing ${CONFIG_DIR}/config.cfg (--force-config to overwrite)"
 else

@@ -8,6 +8,14 @@ engineer then signs it with the fleet minisign secret key::
     python3 deploy/signing/make-manifest.py --config-version v1.2.3
     minisign -Sm MANIFEST.json   # produces MANIFEST.minisig
 
+The same tool describes a **fleet-config** release (the phrame-fleet-config
+repository is its own signed release channel): point ``--repo-dir`` at the
+fleet checkout and it writes the minimal manifest that repo carries -- the
+engine pin and plugin set are omitted because that repo has neither::
+
+    python3 deploy/signing/make-manifest.py --repo-dir deploy/fleet \\
+        --config-version v1.0.0
+
 Frames verify the signature before applying anything (``verify.sh``); a
 manifest without a signature is never trusted. The secret key lives only with
 the release engineer -- it is never in the repo (ADR 0004).
@@ -24,7 +32,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
-def engine_pin() -> dict[str, str]:
+def engine_pin(root: Path) -> dict[str, str] | None:
     """The engine this release pins: the ``vendor/epiframe`` submodule.
 
     The commit is the gitlink recorded in this repository's HEAD, so the pin
@@ -37,7 +45,7 @@ def engine_pin() -> dict[str, str]:
     try:
         out = subprocess.run(
             ["git", "ls-tree", "HEAD", "vendor/epiframe"],
-            cwd=REPO_ROOT,
+            cwd=root,
             check=True,
             capture_output=True,
             text=True,
@@ -48,11 +56,14 @@ def engine_pin() -> dict[str, str]:
             commit = fields[2]
     except (subprocess.CalledProcessError, FileNotFoundError):
         pass
-    if not commit:
+    if not commit and (root / "vendor" / "epiframe").is_dir():
+        # The gitlink is not committed yet; the submodule checkout's HEAD is
+        # the best available pin. Only code repos have the submodule at all --
+        # the fleet-config checkout does not, and gets no engine pin.
         try:
             out = subprocess.run(
                 ["git", "rev-parse", "HEAD"],
-                cwd=REPO_ROOT / "vendor" / "epiframe",
+                cwd=root / "vendor" / "epiframe",
                 check=True,
                 capture_output=True,
                 text=True,
@@ -60,14 +71,16 @@ def engine_pin() -> dict[str, str]:
             commit = out.stdout.strip()
         except (subprocess.CalledProcessError, FileNotFoundError):
             commit = "unknown"
+    if not commit:
+        return None
     return {"branch": "phrame", "commit": commit}
 
 
-def git_revision() -> str:
+def git_revision(root: Path) -> str:
     try:
         out = subprocess.run(
             ["git", "rev-parse", "HEAD"],
-            cwd=REPO_ROOT,
+            cwd=root,
             check=True,
             capture_output=True,
             text=True,
@@ -77,22 +90,26 @@ def git_revision() -> str:
         return "unknown"
 
 
-def plugins() -> list[str]:
+def plugins(root: Path) -> list[str] | None:
     """The product-layer plugin folders present in the release."""
-    plugins_dir = REPO_ROOT / "plugins"
+    plugins_dir = root / "plugins"
     if not plugins_dir.is_dir():
-        return []
+        return None
     return sorted(p.name for p in plugins_dir.iterdir() if (p / "_plugin.py").is_file())
 
 
-def build_manifest(config_version: str) -> dict[str, object]:
-    pin = engine_pin()
-    return {
+def build_manifest(root: Path, config_version: str) -> dict[str, object]:
+    manifest: dict[str, object] = {
         "config_version": config_version,
-        "git_revision": git_revision(),
-        "engine": pin,
-        "plugins": plugins(),
+        "git_revision": git_revision(root),
     }
+    pin = engine_pin(root)
+    if pin is not None:
+        manifest["engine"] = pin
+    plugin_list = plugins(root)
+    if plugin_list is not None:
+        manifest["plugins"] = plugin_list
+    return manifest
 
 
 def main() -> int:
@@ -103,14 +120,21 @@ def main() -> int:
         help="the release tag/commit this manifest describes",
     )
     parser.add_argument(
+        "--repo-dir",
+        default=str(REPO_ROOT),
+        help="the repository the release describes (default: this code repo; "
+        "point it at a fleet-config checkout for a fleet release)",
+    )
+    parser.add_argument(
         "--output",
-        default=str(REPO_ROOT / "MANIFEST.json"),
-        help="where to write the manifest (default: repo root)",
+        default=None,
+        help="where to write the manifest (default: the repo-dir root)",
     )
     args = parser.parse_args()
 
-    manifest = build_manifest(args.config_version)
-    out_path = Path(args.output)
+    repo_dir = Path(args.repo_dir).resolve()
+    out_path = Path(args.output) if args.output else repo_dir / "MANIFEST.json"
+    manifest = build_manifest(repo_dir, args.config_version)
     out_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     print(f"wrote {out_path}")
     print(json.dumps(manifest, indent=2, sort_keys=True))

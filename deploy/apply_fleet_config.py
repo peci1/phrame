@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Apply the fleet configuration of one frame (per-device + fleet-wide).
 
-The fleet configuration lives in this repository (``deploy/fleet/``) and is
-part of the signed config repo, so it reaches a frame through the same
-verified update channel as the application (``deploy/device/phrame-update.sh``
+The fleet configuration lives in its own repository (phrame-fleet-config),
+checked out (gitignored) at ``deploy/fleet/`` next to this script: the
+applier ships with the code repository, the configuration data does not.
+It reaches a frame through the update channel (``deploy/device/phrame-update.sh``
 runs this after installing an update, and ``phrame-bootstrap.sh`` on first
-boot). A frame is identified by its hostname: ``fleet.yml`` holds the
-fleet-wide defaults and ``devices/<hostname>.yml`` the per-device overrides.
+boot) or is applied from the image build. A frame is identified by its
+hostname: ``fleet.yml`` holds the fleet-wide defaults and
+``devices/<hostname>.yml`` the per-device overrides.
 
 What is applied (idempotently):
 
@@ -25,7 +27,7 @@ Secrets never live here: the Drive service-account key and the Wi-Fi
 passphrase are referenced by path (``sources.drive.key_file``,
 ``wifi.psk_file``) and placed on the device at imaging time.
 
-usage: apply_fleet_config.py [--hostname NAME] [--config PATH] [--dry-run]
+usage: apply_fleet_config.py [--hostname NAME] [--fleet-dir DIR] [--config PATH] [--dry-run]
 """
 
 from __future__ import annotations
@@ -42,7 +44,9 @@ try:
 except ImportError:  # pragma: no cover - the image recipe installs python3-yaml
     sys.exit("apply_fleet_config.py: PyYAML is required (apt install python3-yaml)")
 
-FLEET_DIR = Path(__file__).resolve().parent
+# The fleet-config checkout sits next to this script (deploy/fleet/); override
+# it with --fleet-dir to apply configuration from somewhere else.
+FLEET_DIR = Path(__file__).resolve().parent / "fleet"
 CONFIG_PATH = Path("/var/lib/phrame/config/config.cfg")
 
 
@@ -254,13 +258,19 @@ def reconcile_sources(sources: dict, config_path: Path, dry_run: bool) -> bool:
 def main() -> int:
     parser = argparse.ArgumentParser(description="apply the fleet configuration")
     parser.add_argument("--hostname", help="device hostname (default: the current one)")
+    parser.add_argument(
+        "--fleet-dir",
+        type=Path,
+        default=FLEET_DIR,
+        help="fleet configuration directory (default: the deploy/fleet checkout)",
+    )
     parser.add_argument("--config", type=Path, default=CONFIG_PATH, help="engine config.cfg path")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
 
     hostname = args.hostname or run(["hostname"], check=False).stdout.strip()
-    fleet_file = FLEET_DIR / "fleet.yml"
-    device_file = FLEET_DIR / "devices" / f"{hostname}.yml"
+    fleet_file = args.fleet_dir / "fleet.yml"
+    device_file = args.fleet_dir / "devices" / f"{hostname}.yml"
 
     fleet: dict = {}
     if fleet_file.is_file():

@@ -100,9 +100,11 @@ DEPLOY_FILES = [
     "deploy/ansible/roles/updates/tasks/main.yml",
     "deploy/image/README.md",
     "deploy/image/customise.sh",
+    "deploy/image/generate_user_data.py",
     "deploy/image/partitions.txt",
     "deploy/signing/verify.sh",
     "deploy/signing/make-manifest.py",
+    "deploy/signing/sign-release.sh",
     "deploy/signing/README.md",
 ]
 

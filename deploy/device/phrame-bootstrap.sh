@@ -18,14 +18,19 @@
 #   PHRAME_CONFIG_REPO      config repo to pull from (default: this fleet's,
 #                           over SSH -- the repo is private)
 #   PHRAME_CONFIG_VERSION   tag to pin to, or `latest` (default: latest)
+#   PHRAME_FLEET_REPO       fleet-config repo (default: over SSH -- private)
+#   PHRAME_FLEET_VERSION    fleet-config tag to pin to, or `latest` (default)
 #   PHRAME_DEPLOY_KEY       read-only SSH deploy key (default:
-#                           /etc/phrame/deploy_key)
+#                           /etc/phrame/deploy_key; the same key can be
+#                           registered on both repos)
 #   PHRAME_BOOT_WAIT        seconds to wait for the repo to become reachable
 #                           before giving up on this boot (default: 1200)
 set -euo pipefail
 
 REPO="${PHRAME_CONFIG_REPO:-git@github.com:peci1/phrame.git}"
 VERSION="${PHRAME_CONFIG_VERSION:-latest}"
+FLEET_REPO="${PHRAME_FLEET_REPO:-git@github.com:peci1/phrame-fleet-config.git}"
+FLEET_VERSION="${PHRAME_FLEET_VERSION:-latest}"
 BOOT_WAIT="${PHRAME_BOOT_WAIT:-1200}"
 # Read-only SSH deploy key for the private config repo (placed on the device at
 # imaging time, never committed); see docs/deploy.md.
@@ -42,11 +47,36 @@ APP_DIR=/opt/phrame
 CURRENT="${APP_DIR}/current"
 STATE=/var/lib/phrame/updater
 REPO_DIR="${STATE}/repo"
+# The fleet-config checkout: its own repository, kept separate from the app
+# checkout (the two release channels move independently).
+FLEET_REPO_DIR="${STATE}/fleet"
 # The build log goes to a tmpfs, never to the SD card (ADR 0018): it is verbose
 # and only needed to diagnose a failed build during this run; /run is volatile.
 LOG_DIR=/run/phrame-bootstrap
 
 log() { echo "phrame-bootstrap: $*"; }
+
+# --- fleet configuration (a second, independently signed release channel) ------
+# Same channel as phrame-update.sh: pull the fleet-config repo's newest signed
+# v* tag, verify it with the code repo's verify.sh (trusted key pinned at
+# /etc/phrame/minisign.pub) and apply it. Best-effort: a fleet-config problem
+# must not leave the frame without an application.
+apply_fleet_config() {
+    local target="${FLEET_VERSION}"
+    if [[ "${target}" == "latest" ]]; then
+        target="$(git ls-remote --tags --refs "${FLEET_REPO}" 'refs/tags/v*' 2>/dev/null \
+            | sed 's|.*refs/tags/||' | sort -V | tail -1)" || true
+    fi
+    [[ -n "${target}" ]] || { log "no v* tag in ${FLEET_REPO}"; return 1; }
+    if [[ ! -d "${FLEET_REPO_DIR}/.git" ]]; then
+        git clone --quiet "${FLEET_REPO}" "${FLEET_REPO_DIR}"
+    fi
+    git -C "${FLEET_REPO_DIR}" fetch --quiet --tags origin
+    git -C "${FLEET_REPO_DIR}" checkout --quiet --force "refs/tags/${target}"
+    git -C "${FLEET_REPO_DIR}" clean --quiet -fdx
+    "${REPO_DIR}/deploy/signing/verify.sh" "${FLEET_REPO_DIR}" "${target}" || return 1
+    python3 "${REPO_DIR}/deploy/apply_fleet_config.py" --fleet-dir "${FLEET_REPO_DIR}"
+}
 
 # --- already installed? --------------------------------------------------------
 if [[ -e "${CURRENT}" ]]; then
@@ -108,12 +138,12 @@ bash deploy/device/setup.sh \
     --engine-tarball deploy/device/dist/epiframe-src.tar.gz \
     --rev "${VERSION}"
 
-# Fleet configuration (hostname, Wi-Fi, centrally managed sources) from the same
-# verified checkout. Best-effort: a fleet-config problem must not leave the frame
-# without an application.
+# Fleet configuration (hostname, Wi-Fi, centrally managed sources) is its own
+# signed channel, verified and applied like the application above. Best-effort:
+# a fleet-config problem must not leave the frame without an application.
 if command -v python3 >/dev/null && python3 -c 'import yaml' 2>/dev/null; then
-    python3 deploy/fleet/apply_fleet_config.py ||
-        log "WARNING: fleet configuration apply failed (application still installed)"
+    apply_fleet_config ||
+        log "WARNING: fleet configuration not applied (application still installed)"
 else
     log "WARNING: python3/PyYAML unavailable; skipping fleet configuration"
 fi
