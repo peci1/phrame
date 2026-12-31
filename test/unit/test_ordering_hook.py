@@ -297,6 +297,55 @@ def test_plugin_prev_walks_inside_the_focused_event(tmp_path: Path, phrame_plugi
         assert back == first  # prev steps back to the photo just shown
 
 
+@NEEDS_NEW_SQLITE
+def test_prev_on_the_first_photo_of_a_focused_event_stays_inside_it(
+    tmp_path: Path, phrame_plugin, focused
+):
+    """The frame's case: a prev tap (the panel's left zone) while the first
+    photo of a focused event is on screen must not leave the event. It used to
+    report "nothing", which handed the choice to the engine's own draw -- a
+    photo of another event right after the focused one."""
+    write_focus, read_focus = focused
+    photos = [
+        Photo(f"/photos/wedding/{i:04d}.jpg", "Local", TAKEN + timedelta(minutes=i), event="w")
+        for i in range(5)
+    ] + [
+        Photo(f"/photos/holiday/{i:04d}.jpg", "Local", TAKEN + timedelta(minutes=i), event="h")
+        for i in range(3)
+    ]
+    db = build_index(tmp_path, photos)
+    write_focus("w")
+
+    with PhotoIndex(db) as index:
+        first = phrame_plugin("phrame_ordering").select_photo(index, Selection(), None)
+        assert first is not None and first.event == "w"
+        # prev on the first photo stays on it, and the visit goes on
+        again = phrame_plugin("phrame_ordering").select_photo(index, Selection(), None, True)
+        assert again is not None and again == first
+        focus = read_focus()
+        assert focus is not None and focus.event == "w"
+
+
+@NEEDS_NEW_SQLITE
+def test_prev_on_a_focused_event_without_photos_ends_the_visit(
+    tmp_path: Path, phrame_plugin, focused
+):
+    """A focus whose event has no photos must not defer to the engine's draw
+    either: like a run-out, the visit ends and the library carries on."""
+    write_focus, read_focus = focused
+    photos = [
+        Photo(f"/photos/wedding/{i:04d}.jpg", "Local", TAKEN + timedelta(minutes=i), event="w")
+        for i in range(3)
+    ]
+    db = build_index(tmp_path, photos)
+    write_focus("gone")  # no photo carries this event
+
+    with PhotoIndex(db) as index:
+        photo = phrame_plugin("phrame_ordering").select_photo(index, Selection(), None, True)
+        assert read_focus() is None  # the visit ended, like a run-out does
+        assert photo is not None and photo.event == "w"  # the library carries on
+
+
 @pytest.fixture
 def jumping(tmp_path, monkeypatch):
     """The focus and nav request files in the test's own directory, and a fresh

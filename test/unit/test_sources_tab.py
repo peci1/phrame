@@ -308,7 +308,10 @@ def test_prev_walks_back_inside_the_focus() -> None:
     """prev steps back through the visit and stops at the event's first photo.
 
     Stopping there -- instead of wandering into the library's history -- is what
-    keeps the visit coherent: the owner asked to see this event.
+    keeps the visit coherent: the owner asked to see this event. "Stopping"
+    means *staying on* the first photo, not reporting nothing: a ``None`` here
+    would hand the choice to the engine's own draw and show another event's
+    photo, which is what the frame did before.
     """
     policy = make_policy()
     policy.set_candidates(event_photos("Martin", 5))
@@ -322,8 +325,10 @@ def test_prev_walks_back_inside_the_focus() -> None:
     # anywhere else -- and never re-shows the current one
     assert stepped_back(policy) == "Martin/img_01.jpg"
     assert stepped_back(policy) == "Martin/img_00.jpg"
-    # ... and stops at the event's first photo
-    assert policy.previous() is None
+    # ... and at the event's first photo, prev stays on it rather than leaving
+    # the focused event
+    assert policy.previous() is not None
+    assert policy.previous().id == "Martin/img_00.jpg"
     # stepping forward again replays what prev stepped over
     assert shown(policy) == "Martin/img_01.jpg"
 

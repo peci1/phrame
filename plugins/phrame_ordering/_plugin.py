@@ -304,25 +304,25 @@ class Plugin(PluginBase):
                 if photo is not None:
                     log.info(f"ordering: jumped to the {nav.kind} photo of '{focus.label}'")
         if photo is None:
-            if previous:
-                photo = policy.previous()
-            else:
+            photo = policy.previous() if previous else policy.next()
+            if photo is None and focus is not None:
+                # the focused event cannot supply the photo -- it ran out
+                # forwards or has none at all: end the visit instead of showing
+                # nothing, and carry on with the whole library. Handing the
+                # choice back to the engine would draw another event's photo
+                # while the owner is watching one.
+                clear_focus()
+                policy.set_focus(None)
+                if not self.global_config.getint("randomize"):
+                    # linear mode: the owner asked for order, so the engine picks
+                    return None
+                # the library fallback draws converted photos: the focus
+                # visit grouped without the pre-convert gate, so regroup
+                # gated before stepping out of the event
+                groups, by_id, _ = self._grouped_candidates(index, selection)
+                policy.load_groups(groups, by_id)
                 photo = policy.next()
-                if photo is None and focus is not None:
-                    # the focused event ran out: end the visit instead of showing
-                    # nothing, and carry on with the whole library
-                    clear_focus()
-                    policy.set_focus(None)
-                    if not self.global_config.getint("randomize"):
-                        # linear mode: the owner asked for order, so the engine picks
-                        return None
-                    # the library fallback draws converted photos: the focus
-                    # visit grouped without the pre-convert gate, so regroup
-                    # gated before stepping out of the event
-                    groups, by_id, _ = self._grouped_candidates(index, selection)
-                    policy.load_groups(groups, by_id)
-                    photo = policy.next()
-                    log.info("ordering: the focused event ran out, back to the library")
+                log.info("ordering: the focused event ran out, back to the library")
         if photo is not None:
             _WINDOW.clear()
             _WINDOW.update(policy.state())

@@ -258,13 +258,20 @@ class EventBatchPolicy:
 
     def _focused_previous(self) -> Photo | None:
         photos = self._focused_photos()
+        if not photos:
+            return None  # the event has no photos; the caller ends the visit
         # The position counts the photos already shown, so the one on screen is
         # ``position - 1`` and the one to step back to is ``position - 2`` --
         # exactly what the recent window does, so prev means the same thing
         # inside a focused event as it does anywhere else.
         index = self._focus_position - 2
         if index < 0:
-            return None  # at the event's first photo already
+            # At the event's first photo already: stay on it. Reporting
+            # "nothing" here would leave the visit and let the engine draw
+            # another event's photo -- a prev tap on the first photo used to
+            # jump the frame out of the event it was watching.
+            self._focus_position = 1
+            return photos[0]
         self._focus_position = index + 1
         return photos[index]
 
@@ -308,7 +315,12 @@ class EventBatchPolicy:
         return self._by_id.get(batch.photos[0])
 
     def previous(self) -> Photo | None:
-        """The previous photo within the window; ``None`` before its start."""
+        """The previous photo within the window; ``None`` before its start.
+
+        While an event is focused the walk stays inside it: prev on the
+        event's first photo returns that photo, so stepping back never leaves
+        the focused event. ``None`` only when the focused event has no photos.
+        """
         if self._focus is not None:
             return self._focused_previous()
         return self._window_photo(self.window.previous())
