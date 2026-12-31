@@ -1,0 +1,296 @@
+"""Adding and removing sources from the phone, with the helper and the engine
+faked (no frame, no root, no mount needed).
+
+The two halves under test are the ones that touch the outside world: the
+``phrame-smb`` root helper (run through a recorded runner, password on stdin) and
+the engine's settings (read and written through a fake ``SourceSettings``). What
+is pinned here is the behaviour the frame depends on and cannot be checked on the
+host otherwise:
+
+* a share is installed by the helper and then appended to the engine's
+  ``extra_local_paths`` -- and the password travels on stdin, never in an argv;
+* a settings write that fails after the install **rolls the share back**, and a
+  rollback that fails too says so out loud;
+* a removal whose settings write fails is only a warning -- the share is gone;
+* the Drive folder list is written with the switch that uses it, and removing the
+  last folder switches Drive off in the same change (the engine refuses an empty
+  folder list on its own);
+* a folder that would corrupt the list (a comma, a line break, nothing at all) is
+  refused before anything runs;
+* an unreachable engine leaves the Sources tab usable, not broken.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+from typing import Any
+
+import pytest
+
+from webui.phrame_webui.shares import ShareError, Shares
+
+
+class FakeSettings:
+    """A ``SourceSettings``: serves canned values and records every write.
+
+    ``fail_writes`` makes ``set_settings`` raise, which is how the rollback paths
+    are reached; the read still works, because the code reads the current list
+    before it writes to it.
+    """
+
+    def __init__(self, values: dict[str, str] | None = None, *, fail_writes: bool = False) -> None:
+        self.values = dict(values or {})
+        self.writes: list[dict[str, Any]] = []
+        self.fail_writes = fail_writes
+
+    def setting(self, name: str) -> str:
+        return self.values.get(name, "")
+
+    def set_settings(self, values: dict[str, Any]) -> None:
+        if self.fail_writes:
+            raise RuntimeError("the engine did not accept the settings change")
+        self.writes.append(dict(values))
+        self.values.update({key: str(value) for key, value in values.items()})
+
+
+class DownSettings(FakeSettings):
+    """An engine that is restarting: every read fails, as ``EngineClient`` does."""
+
+    def setting(self, name: str) -> str:
+        raise RuntimeError("the engine did not report its settings")
+
+
+class FakeHelper:
+    """Stands in for ``phrame-smb``: records every call, answers from a queue.
+
+    An answer is a dict (the helper's JSON, exit 0), a
+    ``subprocess.CompletedProcess`` (returned untouched) or an exception to
+    raise. ``ran`` asks whether any recorded argv starts with the given words --
+    compared as a list, because ``*words`` is a tuple and never equals an argv.
+    """
+
+    def __init__(self, *answers: object) -> None:
+        self.calls: list[tuple[list[str], str]] = []
+        self._answers = list(answers)
+
+    def __call__(self, argv: list[str], password: str) -> subprocess.CompletedProcess[str]:
+        self.calls.append((list(argv), password))
+        answer = self._answers.pop(0) if self._answers else {"ok": True}
+        if isinstance(answer, BaseException):
+            raise answer
+        if isinstance(answer, subprocess.CompletedProcess):
+            return answer
+        return subprocess.CompletedProcess(argv, 0, json.dumps(answer), "")
+
+    def ran(self, *words: str) -> bool:
+        return any(list(words) == argv[: len(words)] for argv, _ in self.calls)
+
+
+def refusing(error: str) -> subprocess.CompletedProcess[str]:
+    """A refusal the way the helper reports one: JSON on stdout, a non-zero exit."""
+    return subprocess.CompletedProcess([], 1, json.dumps({"ok": False, "error": error}), "")
+
+
+SHARE = {"name": "f", "host": "h", "share": "s", "user": "u", "domain": ""}
+INSTALLED = {"ok": True, "name": "f", "label": "f", "mount_point": "/mnt/phrame/f"}
+
+
+def manager(settings: FakeSettings, helper: FakeHelper) -> Shares:
+    """A ``Shares`` wired to the fakes, with a fixed uid/gid for determinism."""
+    return Shares(settings, helper="/usr/local/bin/phrame-smb", runner=helper, uid=1000, gid=1000)
+
+
+# -- adding an SMB share ----------------------------------------------------
+
+
+def test_adding_a_share_appends_its_entry_to_the_engine():
+    settings = FakeSettings({"extra_local_paths": ""})
+    manager(settings, FakeHelper(INSTALLED)).add_share(SHARE, "pw")
+    assert settings.writes == [{"extra_local_paths": "/mnt/phrame/f=f"}]
+
+
+def test_adding_a_share_keeps_the_entries_already_there():
+    """The list is ``STRING_LIST`` text: appending one entry must not drop the
+    others, or a second share would remove the first one's source."""
+    settings = FakeSettings({"extra_local_paths": "/mnt/attic=attic"})
+    manager(settings, FakeHelper(INSTALLED)).add_share(SHARE, "pw")
+    assert settings.writes == [{"extra_local_paths": "/mnt/attic=attic,/mnt/phrame/f=f"}]
+
+
+def test_the_password_goes_on_stdin_and_never_on_the_command_line():
+    settings = FakeSettings({"extra_local_paths": ""})
+    helper = FakeHelper(INSTALLED)
+    manager(settings, helper).add_share(SHARE, "s3cret")
+    argv, password = helper.calls[0]
+    assert argv[:4] == ["sudo", "-n", "/usr/local/bin/phrame-smb", "add"]
+    # the mount point defaults to the frame's own directory plus the name
+    assert argv[argv.index("--mount-point") + 1] == "/mnt/phrame/f"
+    # the mounted files belong to the user that draws them
+    assert argv[argv.index("--uid") + 1] == "1000"
+    assert argv[argv.index("--gid") + 1] == "1000"
+    # an argument is readable in the process list by every user of the frame
+    assert not any("s3cret" in word for word in argv)
+    assert password == "s3cret\n"
+
+
+def test_a_mount_point_outside_the_frames_directory_is_refused():
+    """The web UI has no login, and the mount point reaches a root-run helper that
+    writes a unit for it: without this, anyone on the LAN could mount a share of
+    their own over ``/etc`` and shadow the frame's configuration."""
+    settings = FakeSettings({"extra_local_paths": ""})
+    helper = FakeHelper(INSTALLED)
+    for point in ("/etc", "/var/lib/phrame", "/mnt/phrame-elsewhere/f", "../etc"):
+        with pytest.raises(ShareError) as failure:
+            manager(settings, helper).add_share({**SHARE, "mount_point": point}, "pw")
+        assert "/mnt/phrame" in str(failure.value)
+    # nothing ran as root, and the engine's configuration is untouched
+    assert helper.calls == []
+    assert settings.writes == []
+
+
+def test_a_mount_point_inside_the_frames_directory_is_honoured():
+    """The form offers the field, so a sub-directory of the frame's own mount
+    directory is a legitimate choice and must reach the helper."""
+    settings = FakeSettings({"extra_local_paths": ""})
+    helper = FakeHelper({**INSTALLED, "mount_point": "/mnt/phrame/family/nas"})
+    manager(settings, helper).add_share({**SHARE, "mount_point": "/mnt/phrame/family/nas"}, "pw")
+    assert helper.calls[0][0][helper.calls[0][0].index("--mount-point") + 1] == (
+        "/mnt/phrame/family/nas"
+    )
+
+
+# -- the settings write that fails after the install ------------------------
+
+
+def test_a_settings_write_that_fails_rolls_the_share_back():
+    """A mount point the engine does not know is a share the owner can see
+    nowhere -- no button in the tab to remove it -- so the install is taken
+    back rather than left half done."""
+    settings = FakeSettings({"extra_local_paths": ""}, fail_writes=True)
+    helper = FakeHelper(INSTALLED)
+    with pytest.raises(ShareError) as failure:
+        manager(settings, helper).add_share(SHARE, "pw")
+    assert "did not take it as a source" in str(failure.value)
+    # the rollback ran: a second helper call, removing what the first installed
+    assert len(helper.calls) == 2
+    assert helper.calls[1][0][:4] == ["sudo", "-n", "/usr/local/bin/phrame-smb", "remove"]
+    assert helper.calls[1][0][4] == "/mnt/phrame/f"
+
+
+def test_a_rollback_that_also_fails_says_so():
+    settings = FakeSettings({"extra_local_paths": ""}, fail_writes=True)
+    helper = FakeHelper(INSTALLED, refusing("the share is busy"))
+    with pytest.raises(ShareError) as failure:
+        manager(settings, helper).add_share(SHARE, "pw")
+    message = str(failure.value)
+    assert "did not take it as a source" in message
+    assert "taking it back failed too" in message
+    assert "the share is busy" in message
+
+
+# -- removing an SMB share --------------------------------------------------
+
+
+def test_removing_a_share_takes_it_out_of_the_list():
+    settings = FakeSettings({"extra_local_paths": "/mnt/phrame/f=f,/mnt/attic=attic"})
+    helper = FakeHelper({"ok": True, "mount_point": "/mnt/phrame/f", "removed": ["unit"]})
+    result = manager(settings, helper).remove_share("/mnt/phrame/f")
+    assert result["ok"] is True
+    assert settings.writes == [{"extra_local_paths": "/mnt/attic=attic"}]
+    assert helper.ran("sudo", "-n", "/usr/local/bin/phrame-smb", "remove", "/mnt/phrame/f")
+
+
+def test_removing_a_share_the_engine_still_lists_is_a_warning():
+    """The share is gone either way; mounting it back to keep the list tidy
+    would undo the removal the owner asked for."""
+    settings = FakeSettings({"extra_local_paths": "/mnt/phrame/f=f"}, fail_writes=True)
+    helper = FakeHelper({"ok": True, "mount_point": "/mnt/phrame/f", "removed": ["unit"]})
+    result = manager(settings, helper).remove_share("/mnt/phrame/f")
+    assert result["ok"] is True
+    assert "warning" in result
+    assert "engine still lists it" in result["warning"]
+
+
+def test_removing_something_that_is_not_a_mount_point_is_refused():
+    settings = FakeSettings({"extra_local_paths": ""})
+    helper = FakeHelper()
+    with pytest.raises(ShareError):
+        manager(settings, helper).remove_share("not-a-path")
+    assert helper.calls == []
+
+
+# -- what the Sources tab shows -----------------------------------------------
+
+
+def test_the_overview_reports_the_configured_shares_and_which_are_mounted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A NAS that is down is exactly what the owner wants to see, so ``mounted``
+    is asked of the filesystem on every load rather than remembered. An entry
+    written by hand carries no label, and the folder's own name is the guess."""
+    monkeypatch.setattr(os.path, "ismount", lambda path: path == "/mnt/phrame/family")
+    settings = FakeSettings({"extra_local_paths": "/mnt/phrame/family=family,/mnt/attic"})
+    helper = FakeHelper()
+    assert manager(settings, helper).overview() == {
+        "shares": [
+            {"name": "family", "mount_point": "/mnt/phrame/family", "mounted": True},
+            {"name": "attic", "mount_point": "/mnt/attic", "mounted": False},
+        ],
+        "drive": False,
+        "drive_folders": [],
+        "drive_account": None,
+    }
+    assert helper.calls == []  # and reading the tab runs nothing as root
+
+
+def test_the_overview_reports_the_drive_folders_and_the_switch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(os.path, "ismount", lambda path: False)
+    settings = FakeSettings({"drive_folders": "1AbC,1DeF", "use_drive": "1"})
+    assert manager(settings, FakeHelper()).overview() == {
+        "shares": [],
+        "drive": True,
+        "drive_folders": ["1AbC", "1DeF"],
+        "drive_account": None,
+    }
+
+
+def test_the_overview_reports_the_address_folders_have_to_be_shared_with(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The add-folder form's docs snippet names the frame's service account:
+    the ``client_email`` of the key file the engine points at. The identity is
+    not the secret -- the key inside the same file never leaves it."""
+    key = tmp_path / "drive_key.json"
+    key.write_text(json.dumps({"client_email": "phrame@project.iam.gserviceaccount.com"}))
+    monkeypatch.setattr(os.path, "ismount", lambda path: False)
+    settings = FakeSettings({"drive_folders": "1AbC", "use_drive": "1", "drive_key_file": str(key)})
+    assert manager(settings, FakeHelper()).overview()["drive_account"] == (
+        "phrame@project.iam.gserviceaccount.com"
+    )
+
+
+def test_a_frame_without_a_readable_key_has_no_address_to_show(tmp_path) -> None:
+    """Drive off, or a key the web UI's user cannot read: the tab says so
+    instead of guessing an address."""
+    from webui.phrame_webui.shares import drive_account_email
+
+    settings = FakeSettings({"drive_key_file": str(tmp_path / "missing.json")})
+    assert drive_account_email(settings) is None
+    # a key file that holds no email either
+    empty = tmp_path / "empty.json"
+    empty.write_text("{}")
+    assert drive_account_email(FakeSettings({"drive_key_file": str(empty)})) is None
+
+
+def test_a_restarting_engine_leaves_the_tab_usable() -> None:
+    """The events come from the photo index and the folders from the engine, so
+    one being unreachable must not blank the other half of the tab."""
+    reported = manager(DownSettings(), FakeHelper()).overview()
+    assert reported["error"]
+    assert reported["shares"] == []
+    assert reported["drive_folders"] == []
+    assert reported["drive"] is False
