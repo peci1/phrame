@@ -101,9 +101,7 @@ class TestBuildUserData:
         assert generator.MINISIGN_PUB_PATH not in files
 
     def test_pinned_trust_anchor_lands_on_the_device(self) -> None:
-        text = generator.build_user_data(
-            "phrame-test01", [], DRIVE_KEY, minisign_pub=MINISIGN_PUB
-        )
+        text = generator.build_user_data("phrame-test01", [], DRIVE_KEY, minisign_pub=MINISIGN_PUB)
         doc = yaml.safe_load(text)
         files = {entry["path"]: entry for entry in doc["write_files"]}
         anchor = files[generator.MINISIGN_PUB_PATH]
@@ -129,9 +127,12 @@ class TestMain:
         self, tmp_path: Path, fleet_dir: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         out = tmp_path / "boot"
-        assert _run_main(
-            monkeypatch, ["phrame-test01", "--fleet-dir", str(fleet_dir), "--out-dir", str(out)]
-        ) == 0
+        assert (
+            _run_main(
+                monkeypatch, ["phrame-test01", "--fleet-dir", str(fleet_dir), "--out-dir", str(out)]
+            )
+            == 0
+        )
         assert (out / "user-data").is_file()
         assert not (out / "network-config").exists()
         doc = yaml.safe_load((out / "user-data").read_text())
@@ -153,9 +154,12 @@ class TestMain:
         del data["signing"]
         fleet_file.write_text(yaml.safe_dump(data))
         out = tmp_path / "boot"
-        assert _run_main(
-            monkeypatch, ["phrame-test01", "--fleet-dir", str(fleet_dir), "--out-dir", str(out)]
-        ) == 0
+        assert (
+            _run_main(
+                monkeypatch, ["phrame-test01", "--fleet-dir", str(fleet_dir), "--out-dir", str(out)]
+            )
+            == 0
+        )
         doc = yaml.safe_load((out / "user-data").read_text())
         files = {entry["path"]: entry for entry in doc["write_files"]}
         assert generator.MINISIGN_PUB_PATH not in files
@@ -172,9 +176,9 @@ class TestMain:
         monkeypatch.setattr(
             generator,
             "decrypt_blob",
-            lambda identity, blob: DRIVE_KEY
-            if blob.name == "drive_key.json.age"
-            else "the-passphrase\n",
+            lambda identity, blob: (
+                DRIVE_KEY if blob.name == "drive_key.json.age" else "the-passphrase\n"
+            ),
         )
         monkeypatch.setattr(
             "sys.argv", ["generate_user_data.py", "phrame-test01", "--fleet-dir", str(fleet_dir)]

@@ -300,15 +300,16 @@ def main() -> int:
         # setup access point) is the intended path for this frame.
         wifi = device.get("wifi") or {}
         ssid = wifi.get("ssid")
-        psk_blob = args.fleet_dir / "secrets" / f"wifi-{ssid}.psk.age" if ssid else None
-        if ssid and not psk_blob.is_file():
-            log(f"no {psk_blob.name}; skipping network-config (provisioning will set up Wi-Fi)")
-        elif ssid:
-            psk = decrypt_blob(identity, psk_blob).strip()
-            out_files["network-config"] = build_network_config(ssid, psk)
-            # Also drop the passphrase where the fleet applier looks for it
-            # (wifi.psk_file), so updates can re-ensure the connection.
-            out_files["wifi-psk"] = psk + "\n"
+        if ssid:
+            psk_blob = args.fleet_dir / "secrets" / f"wifi-{ssid}.psk.age"
+            if not psk_blob.is_file():
+                log(f"no {psk_blob.name}; skipping network-config (provisioning will set up Wi-Fi)")
+            else:
+                psk = decrypt_blob(identity, psk_blob).strip()
+                out_files["network-config"] = build_network_config(ssid, psk)
+                # Also drop the passphrase where the fleet applier looks for it
+                # (wifi.psk_file), so updates can re-ensure the connection.
+                out_files["wifi-psk"] = psk + "\n"
 
         args.out_dir.mkdir(parents=True, exist_ok=True)
         for name, content in out_files.items():
@@ -333,7 +334,7 @@ class _Dumper(yaml.SafeDumper):
     pass
 
 
-def _str_presenter(dumper: yaml.Dumper, data: str) -> yaml.ScalarNode:
+def _str_presenter(dumper: _Dumper, data: str) -> yaml.ScalarNode:
     if "\n" in data:
         return dumper.represent_scalar("tag:yaml.org,2002:str", data, style="|")
     return dumper.represent_scalar("tag:yaml.org,2002:str", data)
