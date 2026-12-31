@@ -1,0 +1,62 @@
+[project]
+name = "phrame"
+version = "0.1.0"
+description = "Open-source, self-updating digital photo frame for the Raspberry Pi Zero W"
+readme = "README.md"
+license = { text = "GPL-3.0-or-later" }
+requires-python = ">=3.11"
+# Runtime dependencies are added per workstream. The display engine is the
+# vendor/epiframe submodule (GPL-3.0); plugins declare what they need until
+# the build assembles engine + plugins into a signed release artifact.
+dependencies = [
+    # The display engine this product runs on (ADR 0002): the submodule, the
+    # maintainer's fork of ePiframe at the pinned commit. Plugins import its
+    # API; the build installs the assembled tree.
+    "epiframe",
+    # The input daemon reads its per-device profile (profile.yaml) with PyYAML;
+    # nothing else in the product parses YAML (the engine config is not YAML).
+    "pyyaml>=6.0",
+]
+
+[tool.uv.sources]
+epiframe = { path = "vendor/epiframe" }
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.2",
+    "ruff>=0.5",
+    "mypy>=1.10",
+    "types-PyYAML>=6.0",
+]
+
+[tool.uv]
+# This repo is not distributed as an installable package: device daemons and
+# plugins run from the checkout / release artifact. `uv sync` therefore only
+# installs tooling and declared dependencies, it never builds the project.
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["test/unit", "test/contract"]
+addopts = "-ra"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+# test/manual holds preserved probes for a running FIM instance; they are not
+# executed in CI and keep their original style.
+extend-exclude = ["legacy", "vendor", "test/manual"]
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "UP", "B", "SIM", "C4"]
+
+[tool.mypy]
+python_version = "3.11"
+exclude = "(^|/)(legacy|vendor|test/manual)/"
+warn_unused_ignores = true
+warn_redundant_casts = true
+
+# Raspberry Pi–only libraries with no host-installable stubs; the hardware
+# daemons that import them are checked with the library treated as Any.
+[[tool.mypy.overrides]]
+module = ["RPi.*", "touchphat", "evdev"]
+ignore_missing_imports = true

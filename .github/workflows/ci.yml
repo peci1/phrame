@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  push:
+    branches: [master, revival]
+  pull_request:
+
+jobs:
+  lint-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # vendor/epiframe is the engine submodule (the fork's `phrame`
+          # branch); `uv sync` installs it from there via its path dependency.
+          submodules: recursive
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install uv
+        run: python -m pip install uv
+      - name: Install dependencies
+        run: uv sync --extra dev
+      - name: Ruff lint
+        run: uv run ruff check .
+      - name: Ruff format check
+        run: uv run ruff format --check .
+      - name: Mypy
+        run: uv run mypy .
+      - name: Pytest
+        run: uv run pytest
+
+  deploy-lint:
+    # The ansible deployment + shell tooling: YAML, shell and playbook syntax.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install lint tools
+        run: |
+          python -m pip install --upgrade pip
+          pip install yamllint ansible-core
+          sudo apt-get update && sudo apt-get install -y shellcheck
+      - name: yamllint
+        run: yamllint deploy/ansible/ deploy/fleet/
+      - name: ansible syntax check
+        working-directory: deploy/ansible
+        run: |
+          ansible-playbook --syntax-check -i inventory/localhost.ini site.yml
+      - name: shellcheck
+        run: |
+          shellcheck deploy/ansible/pull.sh deploy/signing/verify.sh \
+            deploy/image/customise.sh deploy/device/setup.sh \
+            deploy/device/phrame-update.sh deploy/device/phrame-bootstrap.sh \
+            deploy/device/phrame-ap.sh deploy/device/phrame-fim.sh \
+            deploy/device/phrame-provision.sh \
+            deploy/build-engine.sh deploy/device/sd-hardening.sh \
+            test/manual/check-import-paths.sh

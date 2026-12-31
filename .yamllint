@@ -1,0 +1,14 @@
+---
+# yamllint config for the ansible deployment files. Relaxed on purpose: the
+# goal is catching real YAML mistakes, not style pedantry.
+extends: relaxed
+
+rules:
+  line-length:
+    max: 120
+  document-start:
+    present: true
+  comments:
+    level: warning
+  braces:
+    level: warning

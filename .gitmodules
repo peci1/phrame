@@ -1,0 +1,4 @@
+[submodule "vendor/epiframe"]
+	path = vendor/epiframe
+	url = https://github.com/peci1/ePiframe.git
+	branch = phrame
