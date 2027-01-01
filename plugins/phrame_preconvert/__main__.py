@@ -17,7 +17,6 @@ progress.
 
 from __future__ import annotations
 
-import logging
 import signal
 import sys
 import threading
@@ -26,7 +25,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from epiframe.config import paths
 from epiframe.config.manager import ConfigManager
-from epiframe.core.logs import setup_logging
+from epiframe.core.logs import get_logger, setup_logging
 from epiframe.core.pidfile import holder_runs
 from epiframe.plugins.manager import PluginManager
 
@@ -63,7 +62,10 @@ def main() -> int:
         print(f"Error loading {paths.CONFIG_FILE}: {error}", file=sys.stderr)
         return 1
     setup_logging(config.get("log_files"))
-    log = logging.getLogger("phrame_preconvert")
+    # under the ``epiframe`` tree: setup_logging configures that logger only,
+    # and a logger outside it drops its INFO lines (the startup message once
+    # never reached the journal)
+    log = get_logger("phrame_preconvert")
 
     plugins = PluginManager(paths.PLUGINS_DIR, config)
     # the manager loads the plugin from its folder (``_plugin.py``) as its own

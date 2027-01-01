@@ -21,6 +21,7 @@ from there).
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 import signal
 import sqlite3
@@ -662,6 +663,51 @@ def test_pass_converts_indexed_photos(
     # a second pass converts nothing again
     plugin._pass(frame, threading.Event())
     assert len(list(precache.cache_dir().glob("*/*/*/final.jpg"))) == 1
+
+
+@NEEDS_NEW_SQLITE
+def test_pass_logs_a_line_for_every_converted_photo(
+    phrame_plugin,
+    global_config: ConfigManager,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+):
+    # a pass over a backlog is otherwise silent until its summary at the end,
+    # which a full cache refill may not reach for an hour: every converted
+    # file logs its own line (observed on the frame -- the journal showed
+    # nothing while the watcher converted the Mamka backlog)
+    plugin = phrame_plugin("phrame_preconvert")
+    monkeypatch.setenv(paths.DATA_DIR_ENV, str(tmp_path / "data"))
+    local = tmp_path / "photos" / "a.jpg"
+    local.parent.mkdir()
+    local.write_bytes(b"jpg")
+    db = make_index(tmp_path, Photo(str(local), "Local", TAKEN))
+    global_config.set("photo_db_file", str(db))
+    monkeypatch.setattr(plugin_module, "ImageMagick", lambda *a, **k: FakeMagick())
+    frame = make_frame(global_config, tmp_path)
+    with caplog.at_level(logging.INFO, logger="epiframe"):
+        plugin._pass(frame, threading.Event())
+    lines = [r.getMessage() for r in caplog.records if "Pre-converted" in r.getMessage()]
+    assert any(str(local) in line for line in lines)
+    # and not again on the second pass, which converts nothing
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger="epiframe"):
+        plugin._pass(frame, threading.Event())
+    assert not [r for r in caplog.records if "Pre-converted" in r.getMessage()]
+
+
+def test_the_standalone_runner_logs_under_the_epiframe_tree():
+    # setup_logging configures the "epiframe" logger only; a logger outside
+    # that tree drops its INFO lines (the runner's startup message once never
+    # reached the journal) -- it must log through get_logger
+    import inspect
+
+    from plugins.phrame_preconvert import __main__ as runner
+
+    source = inspect.getsource(runner)
+    assert 'logging.getLogger("phrame_preconvert")' not in source
+    assert "get_logger(" in source
 
 
 @NEEDS_NEW_SQLITE

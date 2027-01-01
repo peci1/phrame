@@ -349,6 +349,10 @@ class Plugin(PluginBase):
                     if self._convert(config, plugins, magick, drive, photo, settings, fingerprint):
                         converted += 1
                         index.set_conversion(photo, CONVERTED, fingerprint=fingerprint)
+                        # a line per converted file: a pass over a backlog is
+                        # otherwise silent until its summary at the end, which
+                        # a full cache refill may not reach for an hour
+                        self.logger.info(f"Pre-converted {photo.source} photo {photo.id}")
                 except Exception as error:  # a broken photo, an unreachable share
                     if _transient(error):
                         # the machine was out of resources, not the photo: no
