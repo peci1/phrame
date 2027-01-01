@@ -208,6 +208,24 @@
   .src-hint { color: #9a9a9a; font-size: 0.85rem; line-height: 1.45; }
   .src-hint .addr { color: #fff; user-select: all; word-break: break-all; }
 
+  /* -- loading spinner -- */
+  /* The frame's reads and writes can take seconds -- an index query while it
+     converts photos, a Wi-Fi scan, a share install -- and without a spinner a
+     tap or a tab switch reads as a dead page. Pure CSS: a ring with one
+     coloured quarter, turning. */
+  .spinner {
+    display: inline-block; width: 1.05rem; height: 1.05rem; flex: 0 0 auto;
+    border: 2px solid #555; border-top-color: #4a9eff; border-radius: 50%;
+    animation: phrame-spin 0.8s linear infinite; vertical-align: -0.18rem;
+  }
+  @keyframes phrame-spin { to { transform: rotate(360deg); } }
+  .loading {
+    display: flex; align-items: center; justify-content: center; gap: 0.6rem;
+    color: #9a9a9a; padding: 1.2rem 0.5rem;
+  }
+  /* inside a dimmed busy button the ring keeps its contrast */
+  button.busy .spinner { border-color: rgba(255, 255, 255, 0.3); border-top-color: #fff; }
+
   #toast {
     position: fixed; top: 12%; left: 50%; transform: translateX(-50%);
     background: rgba(0, 0, 0, 0.82); color: #fff; padding: 0.5rem 1rem;

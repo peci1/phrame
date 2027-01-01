@@ -20,6 +20,39 @@
       } catch (e) { return { ok: false, data: null }; }
     }
 
+    // ---- loading spinner ----
+    // The frame's reads and writes can take seconds -- an index query while it
+    // converts photos, a Wi-Fi scan, a share install -- and without a visible
+    // spinner a tap or a tab switch reads as a dead page. The ring is pure CSS
+    // (a border in motion, see style.css); the label beside it, when there is
+    // one, comes from the i18n table.
+    const SPINNER_HTML = '<span class="spinner" aria-hidden="true"></span>';
+    function loadingBox(text) {
+      return (
+        '<div class="loading">' + SPINNER_HTML +
+        (text ? "<span>" + text + "</span>" : "") +
+        "</div>"
+      );
+    }
+    // A text button working on a frame-side change: dimmed and tap-proof (the
+    // ``busy`` class carries ``pointer-events: none``, which is what stops a
+    // second tap) with the spinner beside its label; the label returns when the
+    // change is answered. ``disabled`` is left alone on purpose: which buttons
+    // are enabled at all is the page's own state logic (a focus, a current
+    // event), and a restore must not override it. Only for text buttons -- the
+    // photo controls wear SVG icons and keep their own dimming.
+    function setBusy(btn, busy) {
+      if (busy) {
+        btn.dataset.label = btn.textContent;
+        btn.innerHTML = SPINNER_HTML + " " + btn.dataset.label;
+        btn.classList.add("busy");
+      } else {
+        if (btn.dataset.label !== undefined) btn.textContent = btn.dataset.label;
+        btn.classList.remove("busy");
+        delete btn.dataset.label;
+      }
+    }
+
     // A date the way the page shows it: the page's language, date only. The
     // index stores ISO date-times ("2005-06-05T17:23:00"); the owner wants
     // "5. 6. 2005", not a raw string with a time in it. Only the date part is
@@ -203,19 +236,25 @@
     $("last").addEventListener("click", () => jumpTo("last"));
     // back to the whole library: an empty ``event`` is the clear-focus request
     async function stopEvent() {
-      const r = await post("/api/sources/play", {});
-      if (r.ok) {
-        showToast(I18N.playing_all);
-        await poll(true);
-      } else {
-        showToast(I18N.connect_failed);
+      const btn = $("mode-all");
+      setBusy(btn, true);
+      try {
+        const r = await post("/api/sources/play", {});
+        if (r.ok) {
+          showToast(I18N.playing_all);
+          await poll(true);
+        } else {
+          showToast(I18N.connect_failed);
+        }
+      } finally {
+        setBusy(btn, false);
       }
     }
     $("mode-all").addEventListener("click", () => stopEvent());
     $("mode-event").addEventListener("click", async () => {
       if (!currentEvent) return;
       const btn = $("mode-event");
-      btn.classList.add("busy");
+      setBusy(btn, true);
       try {
         const r = await post("/api/sources/play", { event: currentEvent.event });
         if (r.ok) {
@@ -224,7 +263,7 @@
           showToast(I18N.connect_failed);
         }
       } finally {
-        btn.classList.remove("busy");
+        setBusy(btn, false);
       }
     });
 
@@ -385,8 +424,8 @@
     // returns NetworkManager's cached list, which is why the button used to
     // appear to do nothing.
     async function loadWifi(rescan) {
-      $("wifi-networks").innerHTML =
-        '<div class="wifi-empty">' + I18N.scanning + "</div>";
+      // a rescan asks the radio for fresh networks and takes seconds
+      $("wifi-networks").innerHTML = loadingBox(I18N.scanning);
       try {
         const r = await fetch(rescan ? "/api/wifi?rescan=1" : "/api/wifi");
         const data = await r.json();
@@ -401,7 +440,12 @@
 
     async function doConnect() {
       const password = selectedSecured ? $("wifi-password").value : "";
-      setMessage(I18N.connecting, "wifi-msg-pending");
+      // connecting can take ten seconds or more: the spinner says the page is
+      // waiting on the frame, not frozen (the first setMessage below replaces
+      // the whole line, spinner included, with the outcome)
+      const msg = $("wifi-message");
+      msg.className = "wifi-msg-pending";
+      msg.innerHTML = loadingBox(I18N.connecting);
       const r = await post("/api/wifi/connect", {
         ssid: selectedSsid,
         password: password,
@@ -618,8 +662,9 @@
       toggle.textContent = isHidden ? I18N.show_event : I18N.hide_event;
       toggle.addEventListener("click", (e) => {
         e.stopPropagation();
-        if (isHidden) showEventAgain(event);
-        else hideEvent(event);
+        // the toggle itself wears the spinner while the change is on its way
+        if (isHidden) showEventAgain(event, toggle);
+        else hideEvent(event, toggle);
       });
       return toggle;
     }
@@ -645,23 +690,33 @@
 
     // Hiding and showing write to the SD card, so they can fail: the frame says
     // so rather than leaving the owner believing the event is hidden.
-    async function hideEvent(event) {
-      const r = await post("/api/sources/hide", { event: event });
-      if (r.ok) {
-        showToast(I18N.hidden_event.replace("{event}", event || I18N.unnamed_event));
-        await loadSources();
-      } else {
-        setSourcesMessage((r.data && r.data.error) || I18N.save_failed, "wifi-msg-err");
+    async function hideEvent(event, btn) {
+      if (btn) setBusy(btn, true);
+      try {
+        const r = await post("/api/sources/hide", { event: event });
+        if (r.ok) {
+          showToast(I18N.hidden_event.replace("{event}", event || I18N.unnamed_event));
+          await loadSources();
+        } else {
+          setSourcesMessage((r.data && r.data.error) || I18N.save_failed, "wifi-msg-err");
+        }
+      } finally {
+        if (btn) setBusy(btn, false);
       }
     }
 
-    async function showEventAgain(event) {
-      const r = await post("/api/sources/show", { event: event });
-      if (r.ok) {
-        showToast(I18N.showing_again.replace("{event}", event || I18N.unnamed_event));
-        await loadSources();
-      } else {
-        setSourcesMessage((r.data && r.data.error) || I18N.save_failed, "wifi-msg-err");
+    async function showEventAgain(event, btn) {
+      if (btn) setBusy(btn, true);
+      try {
+        const r = await post("/api/sources/show", { event: event });
+        if (r.ok) {
+          showToast(I18N.showing_again.replace("{event}", event || I18N.unnamed_event));
+          await loadSources();
+        } else {
+          setSourcesMessage((r.data && r.data.error) || I18N.save_failed, "wifi-msg-err");
+        }
+      } finally {
+        if (btn) setBusy(btn, false);
       }
     }
 
@@ -853,7 +908,8 @@
       button.setAttribute("aria-label", I18N.remove_source);
       button.setAttribute("title", I18N.remove_source);
       button.addEventListener("click", () => {
-        if (window.confirm(confirmText)) onRemove();
+        // the bin wears the spinner while the removal runs on the frame
+        if (window.confirm(confirmText)) onRemove(button);
       });
       return button;
     }
@@ -876,72 +932,108 @@
       if (data.warning) setSourcesMessage(data.warning, "wifi-msg-err");
     }
 
-    async function removeShare(share) {
+    async function removeShare(share, btn) {
+      if (btn) setBusy(btn, true);
       setSourcesMessage(I18N.working, "wifi-msg-pending");
-      const r = await post("/api/sources/smb/remove", { mount_point: share.mount_point });
-      await reportChange(r, I18N.share_removed.replace("{name}", share.name));
+      try {
+        const r = await post("/api/sources/smb/remove", { mount_point: share.mount_point });
+        await reportChange(r, I18N.share_removed.replace("{name}", share.name));
+      } finally {
+        if (btn) setBusy(btn, false);
+      }
     }
 
-    async function removeLocalFolder(row) {
-      const r = await post("/api/sources/local/remove", { path: row.path });
-      await reportChange(r, I18N.folder_removed.replace("{folder}", row.name));
+    async function removeLocalFolder(row, btn) {
+      if (btn) setBusy(btn, true);
+      try {
+        const r = await post("/api/sources/local/remove", { path: row.path });
+        await reportChange(r, I18N.folder_removed.replace("{folder}", row.name));
+      } finally {
+        if (btn) setBusy(btn, false);
+      }
     }
 
-    async function removeFolder(folder) {
-      const r = await post("/api/sources/drive/remove", { folder: folder });
-      const data = (r && r.data) || {};
-      if (r.ok && Array.isArray(data.folders) && data.folders.length === 0) {
-        // the last one: Google Drive is switched off with it, which the owner
-        // must hear -- otherwise the photos simply stop arriving
-        await reportChange(r, I18N.drive_switched_off);
-      } else {
-        await reportChange(r, I18N.folder_removed.replace("{folder}", folder));
+    async function removeFolder(folder, btn) {
+      if (btn) setBusy(btn, true);
+      try {
+        const r = await post("/api/sources/drive/remove", { folder: folder });
+        const data = (r && r.data) || {};
+        if (r.ok && Array.isArray(data.folders) && data.folders.length === 0) {
+          // the last one: Google Drive is switched off with it, which the owner
+          // must hear -- otherwise the photos simply stop arriving
+          await reportChange(r, I18N.drive_switched_off);
+        } else {
+          await reportChange(r, I18N.folder_removed.replace("{folder}", folder));
+        }
+      } finally {
+        if (btn) setBusy(btn, false);
       }
     }
 
     async function addShare() {
+      const btn = $("share-save");
+      setBusy(btn, true);
       setSourcesMessage(I18N.working, "wifi-msg-pending");
-      const name = $("share-name").value.trim();
-      const r = await post("/api/sources/smb", {
-        name: name,
-        host: $("share-host").value.trim(),
-        share: $("share-share").value.trim(),
-        user: $("share-user").value.trim(),
-        mount_point: $("share-mount").value.trim(),
-        password: $("share-password").value,
-      });
-      // the password is cleared either way: a form that keeps it after a failed
-      // attempt is one keystroke away from sending the wrong one again
-      $("share-password").value = "";
-      const data = (r && r.data) || {};
-      if (r.ok) $("share-form").style.display = "none";
-      await reportChange(r, I18N.share_added.replace("{name}", data.name || name));
+      try {
+        const name = $("share-name").value.trim();
+        const r = await post("/api/sources/smb", {
+          name: name,
+          host: $("share-host").value.trim(),
+          share: $("share-share").value.trim(),
+          user: $("share-user").value.trim(),
+          mount_point: $("share-mount").value.trim(),
+          password: $("share-password").value,
+        });
+        // the password is cleared either way: a form that keeps it after a failed
+        // attempt is one keystroke away from sending the wrong one again
+        $("share-password").value = "";
+        const data = (r && r.data) || {};
+        if (r.ok) $("share-form").style.display = "none";
+        await reportChange(r, I18N.share_added.replace("{name}", data.name || name));
+      } finally {
+        setBusy(btn, false);
+      }
     }
 
     async function addLocalFolder() {
+      const btn = $("local-save");
+      setBusy(btn, true);
       setSourcesMessage(I18N.working, "wifi-msg-pending");
-      const path = $("local-path").value.trim();
-      const r = await post("/api/sources/local", {
-        path: path,
-        name: $("local-name").value.trim(),
-      });
-      const data = (r && r.data) || {};
-      if (r.ok) {
-        $("local-path").value = "";
-        $("local-name").value = "";
-        $("local-form").style.display = "none";
+      try {
+        const path = $("local-path").value.trim();
+        const r = await post("/api/sources/local", {
+          path: path,
+          name: $("local-name").value.trim(),
+        });
+        const data = (r && r.data) || {};
+        if (r.ok) {
+          $("local-path").value = "";
+          $("local-name").value = "";
+          $("local-form").style.display = "none";
+        }
+        await reportChange(r, I18N.folder_added.replace("{folder}", data.name || path));
+      } finally {
+        setBusy(btn, false);
       }
-      await reportChange(r, I18N.folder_added.replace("{folder}", data.name || path));
     }
 
     async function addDriveFolder() {
-      const folder = $("drive-folder").value.trim();
-      const r = await post("/api/sources/drive", { folder: folder });
-      if (r.ok) {
-        $("drive-folder").value = "";
-        $("drive-form").style.display = "none";
+      // the engine validates the folder against the Drive API, which can take
+      // seconds -- the save button says so until the answer lands
+      const btn = $("drive-save");
+      setBusy(btn, true);
+      setSourcesMessage(I18N.working, "wifi-msg-pending");
+      try {
+        const folder = $("drive-folder").value.trim();
+        const r = await post("/api/sources/drive", { folder: folder });
+        if (r.ok) {
+          $("drive-folder").value = "";
+          $("drive-form").style.display = "none";
+        }
+        await reportChange(r, I18N.folder_added.replace("{folder}", folder));
+      } finally {
+        setBusy(btn, false);
       }
-      await reportChange(r, I18N.folder_added.replace("{folder}", folder));
     }
 
     // One form at a time: two open forms on a phone screen are two "add" buttons
@@ -972,7 +1064,14 @@
       if (e.key === "Enter") addDriveFolder();
     });
 
+    // the three list areas of the tab, which the index read below fills
+    const SOURCES_LIST_IDS = ["sources-list", "sources-configured", "sources-events"];
+
     async function loadSources() {
+      // the lists are read from the engine's index, which can take seconds
+      // while it converts photos: until the answer lands they wear the spinner
+      // instead of looking stale or empty
+      for (const id of SOURCES_LIST_IDS) $(id).innerHTML = loadingBox("");
       try {
         const r = await fetch("/api/sources");
         const data = await r.json();
@@ -996,6 +1095,10 @@
           );
         else setSourcesMessage(I18N.playing_all, "");
       } catch (e) {
+        // nothing loaded: the spinner must not spin forever over an error
+        for (const id of SOURCES_LIST_IDS)
+          $(id).innerHTML =
+            '<div class="evt-empty">' + I18N.connect_failed + "</div>";
         setSourcesMessage(I18N.connect_failed, "wifi-msg-err");
       }
     }
@@ -1015,10 +1118,16 @@
     }
 
     $("sources-play-all").addEventListener("click", async () => {
-      const r = await post("/api/sources/play", {});
-      if (r.ok) {
-        showToast(I18N.playing_all);
-        await loadSources();
+      const btn = $("sources-play-all");
+      setBusy(btn, true);
+      try {
+        const r = await post("/api/sources/play", {});
+        if (r.ok) {
+          showToast(I18N.playing_all);
+          await loadSources();
+        }
+      } finally {
+        setBusy(btn, false);
       }
     });
 

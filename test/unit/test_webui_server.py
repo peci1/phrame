@@ -772,6 +772,43 @@ def test_the_page_offers_the_hide_and_show_controls(indexed):
     assert "sources-excluded" in text
 
 
+def test_the_page_carries_a_loading_spinner(indexed):
+    """The frame's reads and writes can take seconds -- the index query behind
+    the sources and events tabs, a Wi-Fi scan, a share install -- so every one
+    of them wears a spinner: the CSS ring, the list-loading helper and the
+    busy-button helper are all on the page, and a failing load must not leave
+    the spinner spinning over an error."""
+    _status, body, _type = get(indexed.base + "/")
+    text = body.decode("utf-8")
+    # the ring itself and its animation
+    assert ".spinner" in text
+    assert "@keyframes phrame-spin" in text
+    # the two helpers the page builds on
+    assert "function loadingBox(" in text
+    assert "function setBusy(" in text
+    # the sources lists load behind the spinner, and an error replaces it
+    assert "SOURCES_LIST_IDS" in text
+    assert '$(id).innerHTML = loadingBox("")' in text
+    assert "the spinner must not spin forever over an error" in text
+    # the Wi-Fi scan wears the spinner beside its label
+    assert "loadingBox(I18N.scanning)" in text
+
+
+def test_the_long_taking_actions_wear_the_spinner(indexed):
+    """Every frame-side change that can take seconds -- the hide/show toggles,
+    the three removals, the three add forms, play-everything and the main
+    tab's focus toggle -- puts the spinner on its own button while the frame
+    works, so a tap never reads as ignored."""
+    _status, body, _type = get(indexed.base + "/")
+    text = body.decode("utf-8")
+    assert text.count("setBusy(btn, true)") >= 8
+    # the hide/show toggle passes itself to the change it starts
+    assert "showEventAgain(event, toggle)" in text
+    assert "hideEvent(event, toggle)" in text
+    # the trash bin passes itself to the removal it confirms
+    assert "onRemove(button)" in text
+
+
 def test_the_page_offers_playing_the_event_on_screen(indexed):
     """FR-E: the main tab's linked toggle pair -- "Everything" and "Event" --
     with the text row under it; the cross that used to sit beside the label is
