@@ -57,7 +57,8 @@
     owner: "{{ phrame_user }}"
     group: "{{ phrame_group }}"
     recurse: true
-    mode: preserve
+    # no mode: the file module then only chowns (`mode: preserve` is not
+    # valid for the file module on the ansible-core the frames run).
 
 # World-traversable + readable regardless of the ambient umask: the tree is
 # open source (no secrets here -- the Drive key lives under /var/lib/phrame at

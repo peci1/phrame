@@ -133,7 +133,9 @@
     owner: "{{ phrame_user }}"
     group: "{{ phrame_group }}"
     recurse: true
-    mode: preserve
+    # no mode: the file module then only chowns -- permissions are kept as
+    # they were installed (`mode: preserve` is not valid for the file module
+    # on the ansible-core the image and the frames run).
 
 - name: Refuse to run from inside the install tree
   ansible.builtin.shell:

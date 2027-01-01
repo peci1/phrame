@@ -46,7 +46,8 @@
     owner: root
     group: root
     recurse: true
-    mode: preserve
+    # no mode: the file module then only chowns -- `mode: preserve` is not
+    # valid on the ansible-core the frames run.
   loop:
     - "{{ phrame_release_dir }}/bin"
     - "{{ phrame_release_dir }}/units"

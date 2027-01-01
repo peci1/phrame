@@ -66,7 +66,11 @@
         src: "{{ phrame_checkout_root }}/provision/"
         dest: "{{ phrame_root }}/opt/phrame/src/provision/"
         remote_src: true
-        mode: preserve
+        # explicit modes instead of `mode: preserve`: the tree is all regular
+        # files (0644), and pinning them keeps two builds of the same revision
+        # identical whatever the build host's umask or ansible version does.
+        mode: "0644"
+        directory_mode: "0755"
 
     # A build host's bytecode cache must not end up in the image: it makes two
     # builds of the same revision differ, and it is compiled by an interpreter
