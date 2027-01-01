@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 #
-# Verify a config-repo checkout before ansible applies it (ADR 0004).
+# Verify a checked-out release before the frame applies it (ADR 0023,
+# superseding ADR 0004's channel split).
 #
-# pull.sh calls this after checking out the pinned revision and before running
-# the playbook. It verifies the signed release manifest (MANIFEST.json) against
+# phrame-update.sh (and phrame-bootstrap.sh on first boot) call this after
+# checking out a signed tag and before installing or running the playbook. It
+# verifies the signed release manifest (MANIFEST.json) against
 # its minisign signature using the fleet public key. A missing key, manifest or
 # signature -- or a mismatch -- exits non-zero, so an unverified or tampered
 # config is never applied; the timer simply retries later.

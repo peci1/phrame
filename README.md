@@ -51,7 +51,7 @@ graph LR
 
     phrame/
       docs/            requirements, architecture, ADRs, build/deploy/ops guides
-      deploy/          image recipe, ansible-pull roles, release signing
+      deploy/          image recipe, ansible system-state manager, release signing
       provision/       first-boot AP + captive portal (picture-frame's pattern,
                        reimplemented for NetworkManager)
       power/           power-switch daemon, watchdog

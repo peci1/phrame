@@ -13,7 +13,8 @@ ExecStart=/usr/local/bin/phrame-bootstrap.sh
 # Pin to a tag to install a specific release; `latest` follows the newest
 # signed v* tag. Set per device at imaging time if a frame must stay back.
 # Both repos are public, so the frame pulls over anonymous HTTPS -- no deploy
-# key on the device. PHRAME_CONFIG_REPO can still be pinned per device.
+# key on the device. The repos can be pinned fleet- or device-wide at imaging
+# time through the fleet config's repos: section (a systemd drop-in).
 Environment=PHRAME_CONFIG_VERSION=latest
 
 [Install]

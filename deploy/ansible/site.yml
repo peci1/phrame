@@ -14,7 +14,7 @@
 #   fleet    hostname + source reconciliation via deploy/apply_fleet_config.py
 #            from the verified fleet-config checkout.
 #
-# Dual-mode (docs/ansible/README.md): every path is prefixed with
+# Dual-mode (deploy/ansible/README.md): every path is prefixed with
 # phrame_root ("/" on a live frame); phrame_image_build=true switches the
 # handful of tasks that cannot run against an offline chroot (apt, systemd,
 # hostnamectl) to their file-level equivalents.

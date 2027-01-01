@@ -32,9 +32,9 @@ unattended for months while surviving arbitrary power cuts.
   touchscreen), power-switch daemon with debounce and graceful shutdown,
   hardware watchdog, clean boot resume.
 - Deployment: Raspberry Pi OS Lite 32-bit (ADR 0003), reproducible image
-  recipe, ansible-pull for OS/config (ADR 0004), signed releases, app-level
-  A/B updates with heartbeat and automatic rollback (ADR 0010), fleet
-  migration path (ADR 0012).
+  recipe, ansible-managed OS/config (ADR 0004, amended by ADR 0023: the
+  updater runs the playbook), signed releases, app-level A/B updates with
+  heartbeat and automatic rollback (ADR 0010), fleet migration path (ADR 0012).
 - Open source: documented, reproducible build so a third party can run their
   own frames (ADR 0009).
 

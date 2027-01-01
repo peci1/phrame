@@ -6,7 +6,7 @@ do when something is wrong.
 > **Status.** Everything below is implemented and deployed on the frame
 > (RPi OS Lite Trixie, Zero W): engine + plugins + pre-convert cache, input,
 > power, provisioning and the ordering hook (ADR 0014) are running; the
-> unit-tested cores are covered by the 344-test suite. What remains
+> unit-tested cores are covered by the 960-test suite. What remains
 > hardware-verified by the owner: the live AP/portal provisioning test
 > (`phrame-provision --force-ap`) and the physical button/power tests.
 
@@ -73,11 +73,15 @@ the network (and SSH) back; otherwise power-cycle it.
 ## When something is wrong
 
 **Frame offline / not updating.**
-- It is off most of the time; updates land on the next boot (the ansible-pull
-  timer is `Persistent`). Check it is powered and on the network.
-- `systemctl status ansible-pull-phrame.timer` and the last pull's logs; a
-  signature verification failure means the config revision is untrusted --
-  check `deploy/signing` (the fleet key must be provisioned).
+- It is off most of the time; updates land on the next boot (the update timer
+  is `Persistent`). Check it is powered and on the network.
+- `systemctl status phrame-update.timer` (is it enabled/elapsed?) and
+  `journalctl -u phrame-update.service`; a signature verification failure
+  means the release is untrusted -- the pinned fleet key at
+  `/etc/phrame/minisign.pub` must match the signer (see `docs/deploy.md`,
+  "Release signing: the trust anchor"). A failed install leaves its tail in
+  `/var/lib/phrame/updater/install.log` and the build log in
+  `/var/lib/phrame/updater/build.log`.
 
 **A photo source shows nothing.**
 - Drive: the folder must be shared with the service-account address; a 403 or
@@ -92,10 +96,14 @@ the network (and SSH) back; otherwise power-cycle it.
   pause-and-resume state (FR-9), not a fault.
 
 **An update failed.**
-- The frame rolls back to the previous version *and* settings automatically and
-  records the failed release (skipped on later attempts). The failure shows in
-  the web UI. Releasing a fix and bumping `phrame_config_version` / the app
-  version recovers the frame.
+- A failed **health gate** rolls the frame back to the previous release
+  automatically and records the failed release (it is skipped on later
+  attempts); the failure shows in the web UI. A failed **install** leaves the
+  frame on the previous release and is retried next cycle (install failures
+  are often transient).
+- Recovery in both cases: cut a new signed `v*` tag with the fix -- `latest`
+  follows it and every frame picks it up on its next cycle. The web UI stays
+  on the old release in the meantime.
 
 **Power / shutdown issues.**
 - The power switch requires a sustained hold (debounce + hold threshold) so a
@@ -121,8 +129,9 @@ at reboot (ADR 0018).
 - During a cache fill or reconversion the card works hard by design; the
   quota bounds the total.
 - Check the budget holds: `swapon --show` should list `/dev/zram0` only; there
-  should be no `/var/log/journal`; `deploy/device/sd-hardening.sh` (idempotent)
-  re-applies everything if a device drifts.
+  should be no `/var/log/journal`; the `base` ansible role
+  (`deploy/ansible/roles/base`) applies everything (idempotent) -- re-run the
+  playbook if a device drifts.
 
 ## Maintenance access
 

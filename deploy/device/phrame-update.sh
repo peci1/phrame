@@ -315,6 +315,10 @@ run_playbook --tags release \
         systemctl daemon-reload
         systemctl restart phrame-engine.service phrame-preconvert.service || true
         systemctl restart phrame-input.service phrame-power.service phrame-webui.service || true
+        if [[ "$(sed -n 's/^fim_display=//p' /var/lib/phrame/config/config.cfg \
+                2>/dev/null | head -1)" == "1" ]]; then
+            systemctl restart phrame-fim.service || true
+        fi
     else
         # No complete previous slot (fresh install, or a pre-migration slot
         # holding the engine only): there is nothing to boot into. Point the

@@ -12,6 +12,6 @@ ExecStart=/usr/local/bin/phrame-update.sh
 # Pin to a tag instead of `latest` to hold a frame back; `latest` follows the
 # newest signed v* tag (deploy/device/phrame-update.sh). Both repos are public,
 # so the frame pulls over anonymous HTTPS -- no deploy key on the device.
-# PHRAME_CONFIG_REPO can still be pinned per device (e.g. to a fork) at
-# imaging time.
+# The repos can be pinned fleet- or device-wide at imaging time through the
+# fleet config's repos: section (prepare_boot.py writes a systemd drop-in).
 Environment=PHRAME_CONFIG_VERSION=latest

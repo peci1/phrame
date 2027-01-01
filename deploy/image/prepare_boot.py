@@ -12,11 +12,12 @@ checked out gitignored at ``deploy/fleet/``):
 
 * ``fleet.yml``             -- fleet-wide defaults, including the owner SSH
                                keys, the release trust anchor
-                               (``signing.minisign_pub``) and the boot
-                               hardware settings (``boot:``);
+                               (``signing.minisign_pub``), the optional repo
+                               pin (``repos:``, written as a systemd drop-in)
+                               and the boot hardware settings (``boot:``);
 * ``devices/<hostname>.yml`` -- the frame's file: hostname, extra SSH keys,
-                               the Wi-Fi network (optional), and ``boot:``
-                               overrides when its hardware differs;
+                               the Wi-Fi network (optional), and per-key
+                               overrides of ``repos:`` and ``boot:``;
 * ``secrets/drive_key.json.age``    -- the fleet-wide Drive service-account
                                key, age-encrypted;
 * ``secrets/wifi-<ssid>.psk.age``   -- a Wi-Fi passphrase, age-encrypted
@@ -74,6 +75,19 @@ SUDOERS_PATH = "/etc/sudoers.d/010-admin-nopasswd"
 # The pinned release trust anchor; deploy/signing/verify.sh prefers this over
 # the public key shipped in the code repository (docs/deploy.md).
 MINISIGN_PUB_PATH = "/etc/phrame/minisign.pub"
+# The repos: section becomes a systemd drop-in on the two units that pull the
+# repos, so a fleet can point its frames at forks (docs/deploy.md).
+REPOS_DROPIN_NAME = "10-fleet-repos.conf"
+REPOS_DROPIN_UNITS = ("phrame-update.service", "phrame-bootstrap.service")
+
+# fleet.yml repos: keys in drop-in order: key -> the environment variable the
+# updater/bootstrap scripts read (phrame-update.sh header).
+_REPO_ENV: tuple[tuple[str, str], ...] = (
+    ("config_repo", "PHRAME_CONFIG_REPO"),
+    ("config_version", "PHRAME_CONFIG_VERSION"),
+    ("fleet_repo", "PHRAME_FLEET_REPO"),
+    ("fleet_version", "PHRAME_FLEET_VERSION"),
+)
 
 KEYRING_SERVICE = "phrame"
 KEYRING_ITEM = "fleet-age-key"
@@ -211,8 +225,39 @@ def merge_ssh_keys(fleet: dict, device: dict) -> list[str]:
     return keys
 
 
+def merge_repos(fleet: dict, device: dict) -> dict:
+    """Fleet-wide ``repos:`` with the device's own layered on top, per key."""
+    return _deep_merge(fleet.get("repos") or {}, device.get("repos") or {})
+
+
+def build_repos_dropin(repos: dict) -> str | None:
+    """The systemd drop-in overriding the repos the frame pulls, or ``None``.
+
+    The env vars override the scripts' defaults (upstream's public repos) in
+    both ``phrame-update.sh`` and ``phrame-bootstrap.sh`` -- a fleet pins its
+    own forks (or a held-back tag) here, once, at imaging time. Not secret:
+    URLs and tag names only.
+    """
+    env = []
+    for key, var in _REPO_ENV:
+        value = str(repos.get(key) or "").strip()
+        if value:
+            env.append(f'Environment="{var}={value}"')
+    if not env:
+        return None
+    return (
+        "# GENERATED FILE -- do not edit. Regenerate via the fleet config's\n"
+        "# repos: section (phrame-fleet-config repository).\n"
+        "[Service]\n" + "\n".join(env) + "\n"
+    )
+
+
 def build_user_data(
-    hostname: str, ssh_keys: list[str], drive_key: str, minisign_pub: str | None = None
+    hostname: str,
+    ssh_keys: list[str],
+    drive_key: str,
+    minisign_pub: str | None = None,
+    repos_dropin: str | None = None,
 ) -> str:
     """The cloud-init user-data document as a YAML string."""
     doc: dict = {
@@ -253,6 +298,18 @@ def build_user_data(
                 "content": minisign_pub,
             }
         )
+    if repos_dropin:
+        # One identical drop-in per pulling unit (update + bootstrap); the
+        # drop-in directories survive later releases, so the pin sticks.
+        for unit in REPOS_DROPIN_UNITS:
+            doc["write_files"].append(
+                {
+                    "path": f"/etc/systemd/system/{unit}.d/{REPOS_DROPIN_NAME}",
+                    "owner": "root:root",
+                    "permissions": "0644",
+                    "content": repos_dropin,
+                }
+            )
     body = yaml.dump(doc, Dumper=_Dumper, sort_keys=False, width=10**6)
     header = (
         "#cloud-config\n"
@@ -449,6 +506,13 @@ def main() -> int:
     else:
         log("no boot: section in the fleet config; leaving config.txt alone")
 
+    # Optional repo pinning (fleet.yml / device yml repos:): a systemd drop-in
+    # so the updater and the bootstrap pull the fleet's own repos (or a held-
+    # back tag) instead of the upstream defaults. Omitted entirely when unset.
+    repos_dropin = build_repos_dropin(merge_repos(fleet, device))
+    if repos_dropin:
+        log("repos: section present; writing the systemd repo pin drop-in")
+
     identity, identity_is_temp = resolve_identity()
     try:
         # The Drive key is what every frame needs; it is a hard requirement.
@@ -456,7 +520,11 @@ def main() -> int:
 
         out_files: dict[str, str] = {
             "user-data": build_user_data(
-                args.hostname, merge_ssh_keys(fleet, device), drive_key, minisign_pub
+                args.hostname,
+                merge_ssh_keys(fleet, device),
+                drive_key,
+                minisign_pub,
+                repos_dropin,
             )
         }
 

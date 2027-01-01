@@ -126,6 +126,69 @@ class TestBuildUserData:
         assert anchor["owner"] == "root:root"
 
 
+class TestBuildReposDropin:
+    """The fleet config's repos: section becomes a systemd drop-in that
+    overrides the repo pins in phrame-update.sh / phrame-bootstrap.sh."""
+
+    def test_unset_repos_emit_nothing(self) -> None:
+        assert generator.build_repos_dropin({}) is None
+        assert generator.build_repos_dropin({"config_repo": "  "}) is None
+
+    def test_every_key_maps_to_its_environment_variable(self) -> None:
+        dropin = generator.build_repos_dropin(
+            {
+                "config_repo": "https://github.com/me/phrame.git",
+                "config_version": "v2.0.0",
+                "fleet_repo": "https://github.com/me/phrame-fleet-config.git",
+                "fleet_version": "v1.2.0",
+            }
+        )
+        assert dropin is not None
+        assert dropin.startswith("# GENERATED FILE")
+        assert "[Service]" in dropin
+        assert 'Environment="PHRAME_CONFIG_REPO=https://github.com/me/phrame.git"' in dropin
+        assert 'Environment="PHRAME_CONFIG_VERSION=v2.0.0"' in dropin
+        assert (
+            'Environment="PHRAME_FLEET_REPO=https://github.com/me/phrame-fleet-config.git"'
+            in dropin
+        )
+        assert 'Environment="PHRAME_FLEET_VERSION=v1.2.0"' in dropin
+
+    def test_values_are_whitespace_stripped(self) -> None:
+        dropin = generator.build_repos_dropin({"config_repo": " https://x/y.git\n "})
+        assert dropin is not None
+        assert 'Environment="PHRAME_CONFIG_REPO=https://x/y.git"' in dropin
+
+    def test_device_repos_override_fleet_per_key(self) -> None:
+        merged = generator.merge_repos(
+            {"repos": {"config_repo": "https://fleet/c.git", "fleet_version": "v1.0.0"}},
+            {"repos": {"config_repo": "https://device/c.git"}},
+        )
+        assert merged == {
+            "config_repo": "https://device/c.git",
+            "fleet_version": "v1.0.0",
+        }
+
+    def test_dropins_land_on_both_pulling_units(self) -> None:
+        dropin = generator.build_repos_dropin({"config_version": "v2.0.0"})
+        assert dropin is not None
+        text = generator.build_user_data(
+            "phrame-test01", [], DRIVE_KEY, minisign_pub=MINISIGN_PUB, repos_dropin=dropin
+        )
+        files = {entry["path"]: entry for entry in yaml.safe_load(text)["write_files"]}
+        for unit in generator.REPOS_DROPIN_UNITS:
+            path = f"/etc/systemd/system/{unit}.d/{generator.REPOS_DROPIN_NAME}"
+            assert path in files, f"the repo pin must reach {unit}"
+            assert files[path]["content"] == dropin
+            assert files[path]["permissions"] == "0644"
+            assert files[path]["owner"] == "root:root"
+
+    def test_without_repos_no_dropin_is_written(self) -> None:
+        text = generator.build_user_data("phrame-test01", [], DRIVE_KEY, minisign_pub=MINISIGN_PUB)
+        files = {entry["path"] for entry in yaml.safe_load(text)["write_files"]}
+        assert not any(path.endswith(generator.REPOS_DROPIN_NAME) for path in files)
+
+
 class TestBuildNetworkConfig:
     def test_wifi_document(self) -> None:
         doc = yaml.safe_load(generator.build_network_config("MyNet", "s3cret"))
@@ -269,6 +332,43 @@ class TestMain:
         # generator strips surrounding whitespace)
         files = {entry["path"]: entry for entry in doc["write_files"]}
         assert files[generator.MINISIGN_PUB_PATH]["content"] == MINISIGN_PUB.strip()
+        # no repos: section -> no repo-pin drop-in
+        assert not any(
+            path.endswith(generator.REPOS_DROPIN_NAME) for path in files
+        ), "the drop-in must not be written when repos: is unset"
+
+    def test_repos_section_pins_the_repos_via_dropins(
+        self, tmp_path: Path, fleet_dir: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        fleet_file = fleet_dir / "fleet.yml"
+        data = yaml.safe_load(fleet_file.read_text())
+        data["repos"] = {
+            "config_repo": "https://github.com/me/phrame.git",
+            "fleet_version": "v1.2.0",
+        }
+        # the device may hold one frame back without touching the fleet default
+        device_file = fleet_dir / "devices" / "phrame-test01.yml"
+        device_data = yaml.safe_load(device_file.read_text())
+        device_data["repos"] = {"config_version": "v2.0.0"}
+        device_file.write_text(yaml.safe_dump(device_data))
+        fleet_file.write_text(yaml.safe_dump(data))
+        out = tmp_path / "boot"
+        assert (
+            _run_main(
+                monkeypatch, ["phrame-test01", "--fleet-dir", str(fleet_dir), "--out-dir", str(out)]
+            )
+            == 0
+        )
+        doc = yaml.safe_load((out / "user-data").read_text())
+        files = {entry["path"]: entry for entry in doc["write_files"]}
+        for unit in generator.REPOS_DROPIN_UNITS:
+            path = f"/etc/systemd/system/{unit}.d/{generator.REPOS_DROPIN_NAME}"
+            assert path in files
+            content = files[path]["content"]
+            # fleet-wide keys plus the device's per-key override
+            assert 'Environment="PHRAME_CONFIG_REPO=https://github.com/me/phrame.git"' in content
+            assert 'Environment="PHRAME_CONFIG_VERSION=v2.0.0"' in content
+            assert 'Environment="PHRAME_FLEET_VERSION=v1.2.0"' in content
 
     def test_fleet_without_signing_key_generates_without_anchor(
         self, tmp_path: Path, fleet_dir: Path, monkeypatch: pytest.MonkeyPatch

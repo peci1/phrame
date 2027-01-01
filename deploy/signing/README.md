@@ -60,7 +60,7 @@ deploy/signing/sign-release.sh -x MANIFEST.minisig MANIFEST.json
 #   build, prefix with PHRAME_MINISIGN_SEC=<key file> PHRAME_MINISIGN_PASS=...
 
 # 3. Commit MANIFEST.json + MANIFEST.minisig, tag, push. Frames verify the
-#    signature (deploy/signing/verify.sh) before ansible-pull applies anything.
+#    signature (deploy/signing/verify.sh) before the updater applies anything.
 ```
 
 ## Cutting a fleet-config release
@@ -85,8 +85,8 @@ set) -- `verify.sh` only requires `config_version` to match the tag.
 
 ## How a frame verifies
 
-`deploy/ansible/pull.sh` checks out the pinned config revision and runs
-`verify.sh`, which:
+`phrame-update.sh` (and `phrame-bootstrap.sh` on first boot) check out the
+pinned tag and run `verify.sh` before applying anything, which:
 
 1. requires `minisign`, the fleet public key (`minisign.pub` or
    `$PHRAME_MINISIGN_PUB`), `MANIFEST.json` and `MANIFEST.minisig`;

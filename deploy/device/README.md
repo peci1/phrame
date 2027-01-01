@@ -9,12 +9,13 @@ source builds; that is retired).
 
 ## What gets installed, and where
 
-`deploy/device/setup.sh` (run on the device, as root) installs:
+`deploy/device/setup.sh` (run on the device, as root; since ADR 0023 a thin
+wrapper around the playbook's `release` role — its CLI is unchanged) installs:
 
 | Path | What |
 |---|---|
 | `/opt/phrame/releases/<rev>/` | one release: everything the install takes from the repo -- `epiframe/` (the engine source tree), `plugins/`, `src/`, `bin/` (the root helpers), `units/`, `sudoers/`, `share/` |
-| `/opt/phrame/current` | symlink to the active release (the A/B slot the engine updater swaps) |
+| `/opt/phrame/current` | symlink to the active release (the A/B slot phrame's updater swaps — the engine's own updater is not used, ADR 0004) |
 | `/opt/phrame/venv` | the Python venv (engine deps + the `epiframe` command); deliberately outside the slot -- a rollback keeps the new venv, and the pins only move forward |
 | `/var/lib/phrame/config` | `config.cfg` |
 | `/var/lib/phrame/data` | engine state: index, render cache (`data/preconvert`), display file |
@@ -65,8 +66,9 @@ ssh pi@<frame> 'sudo /opt/phrame-src/deploy/device/setup.sh \
     --engine-tarball /opt/phrame-src/deploy/device/dist/epiframe-src.tar.gz'
 ```
 
-`setup.sh` is idempotent and safe to re-run. It creates the `phrame` user,
-the venv (deps from piwheels — `deploy/device/pip.conf`), extracts the engine,
+`setup.sh` (the playbook's `release` role) is idempotent and safe to re-run.
+It creates the `phrame` user, the venv (deps from piwheels —
+`deploy/device/pip.conf`), extracts the engine,
 installs the plugins/daemons/config/units/sudoers, makes the photo source
 read-only for `phrame`, and enables + starts the services. `--no-start`
 installs without starting; `--no-daemons` skips the input/power units.

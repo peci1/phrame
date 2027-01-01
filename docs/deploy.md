@@ -222,10 +222,23 @@ does not come from repo access control but from the minisign signature each
 release carries, verified against the trust anchor pinned at imaging time (see
 "Release signing: the trust anchor" above).
 
-Running your own releases (a fork) needs no code-repo edit either: pin
-`PHRAME_CONFIG_REPO` / `PHRAME_FLEET_REPO` to your forks in the units, and put
-your own minisign public key in your fleet config -- the in-repo `minisign.pub`
-stays upstream's, so the fork stays diffable.
+Running your own releases (a fork) needs no code-repo edit either: point the
+frames at your forks in the fleet config's `repos:` section --
+
+```yaml
+# fleet.yml (or one device yml to hold a single frame back)
+repos:
+  config_repo: https://github.com/you/phrame.git   # -> PHRAME_CONFIG_REPO
+  config_version: latest                           # -> PHRAME_CONFIG_VERSION
+  fleet_repo: https://github.com/you/phrame-fleet-config.git  # -> PHRAME_FLEET_REPO
+  fleet_version: latest                            # -> PHRAME_FLEET_VERSION
+```
+
+-- and `prepare_boot.py` bakes a systemd drop-in
+(`/etc/systemd/system/phrame-{update,bootstrap}.service.d/10-fleet-repos.conf`)
+into the boot `user-data`, so the pin is set once, at imaging time, and
+survives later releases. Put your own minisign public key in your fleet config
+too -- the in-repo `minisign.pub` stays upstream's, so the fork stays diffable.
 
 ## OS updates
 
