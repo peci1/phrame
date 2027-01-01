@@ -103,7 +103,7 @@ INSTALLED = {"ok": True, "name": "f", "label": "f", "mount_point": "/mnt/phrame/
 NO_UNITS = Path("/nonexistent-phrame-units")
 
 
-def manager(settings: FakeSettings, helper: FakeHelper, *, unit_dir: object = NO_UNITS) -> Shares:
+def manager(settings: FakeSettings, helper: FakeHelper, *, unit_dir: Path = NO_UNITS) -> Shares:
     """A ``Shares`` wired to the fakes, with a fixed uid/gid for determinism."""
     return Shares(
         settings,
