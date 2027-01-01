@@ -1,7 +1,15 @@
 ---
 # services.yml -- the final sections of setup.sh: read-only access to the
 # photo source, root ownership of the sudo side, systemd reload, the stale
-# enablement migration, enablement + start, and the default boot target.
+# enablement migration, the A/B flip, enablement + start, and the default
+# boot target.
+#
+# The A/B flip happens here -- as late as the role allows -- not in
+# install.yml: every task before it stages into the absolute slot path or
+# creates links that resolve through `current` at use time, so a failure
+# anywhere in the role leaves `current` on the previous slot and the frame's
+# boot chain intact. Only the first service start below needs the new slot
+# live, hence the flip sits immediately before it.
 
 # The family's folder is owned by their user; the frame must only ever read it
 # (a read-only source is a product invariant, ADR 0016). /home/pi has to be
@@ -89,6 +97,17 @@
     executable: /bin/bash
   register: fim_display
   changed_when: false
+
+# Point the A/B symlink at the slot -- the release is now fully staged
+# (engine tree, content trees, units, helpers, sudoers), so this is the first
+# safe moment to make it the active release. Everything from here on uses
+# `current`, and a failure past this point leaves a complete slot behind.
+- name: Point the A/B symlink at the slot
+  ansible.builtin.file:
+    src: "{{ phrame_release_dir }}"
+    dest: "{{ phrame_current }}"
+    state: link
+    force: true
 
 - name: Enable and start the engine services
   ansible.builtin.systemd:

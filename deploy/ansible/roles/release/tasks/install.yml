@@ -69,13 +69,14 @@
         cmd: tar -xzf {{ phrame_engine_tarball }} -C {{ phrame_release_dir }}
         creates: "{{ phrame_release_dir }}/epiframe"
 
-- name: Point the A/B symlink at the slot
-  ansible.builtin.file:
-    src: "{{ phrame_release_dir }}"
-    dest: "{{ phrame_current }}"
-    state: link
-    force: true
-
+# NOTE: the A/B symlink (`phrame_current` -> the slot) is deliberately NOT
+# flipped here. It is flipped at the *end* of the role (services.yml, right
+# before the services are started), so a failure anywhere in the middle of the
+# playbook leaves `current` on the previous slot and the next boot is
+# unaffected. Flipping early once left a half-built slot (no units/ staged yet)
+# as the frame's whole default-target chain -- the frame booted into rescue
+# mode (the failure that stranded the bench frame).
+#
 # Release marker: the config-release tag this slot was installed as, plus the
 # config-repo commit it was built from. phrame-update.sh compares the marker
 # against the signed repo tag to decide whether an update is due, and uses the

@@ -120,13 +120,23 @@ signing time -- headless builds fall back to `PHRAME_MINISIGN_SEC` /
 5. **Forward-only**: the target commit must be a descendant of the installed
    commit, so a stale or replayed tag can never downgrade a frame.
 6. **Build + install**: `deploy/build-engine.sh` packs the engine submodule at
-   the commit that revision pins; `deploy/device/setup.sh` installs it into a
-   fresh `/opt/phrame/releases/<rev>` slot, switches the `current` symlink and
-   restarts the services.
+   the commit that revision pins; the playbook's `release` role installs it into
+   a fresh `/opt/phrame/releases/<rev>` slot and restarts the services. The role
+   switches the `current` symlink **last** -- after the slot is fully staged
+   (engine, plugins, units, helpers, sudoers) -- so a playbook failure anywhere
+   in the middle leaves `current` on the previous slot and the next boot is
+   unaffected.
 7. **Health gate**: the update only **commits** once the frame is healthy within
    `PHRAME_HEALTH_WINDOW` (engine active, the web API answering, `fim` alive when
    the fim display is on); otherwise the previous symlink is restored, the failed
    release is blacklisted and the frame keeps running the old version (FR-13).
+8. **Failed install**: if the playbook aborts mid-run, the updater restores the
+   previous slot (when it is complete) and reloads systemd -- the failed
+   release is *not* blacklisted, since install failures are often transient
+   (pip network, full disk) and the next cycle retries against a frame still
+   healthy on the old slot. With no complete previous slot (fresh install) the
+   default target falls back to `multi-user.target`, so the next boot at least
+   comes up as a maintenance boot instead of a dangling target chain.
 
 A frame that was off catches up on its next boot (the timer is `Persistent`), and
 the jitter keeps a fleet from stampeding GitHub.

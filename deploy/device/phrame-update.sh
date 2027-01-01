@@ -14,6 +14,12 @@
 # otherwise the previous symlink is restored, the failed release is recorded
 # and never retried, so a bad release cannot brick a frame (FR-13).
 #
+# A *failed install* (the playbook aborts mid-run) is handled the same way:
+# the previous slot is restored and the failed release is left for the next
+# cycle (transient causes -- pip network, full disk -- deserve a retry), so an
+# update can never leave the frame's boot chain pointing at a half-built slot
+# (the failure mode that stranded the bench frame in rescue mode).
+#
 # The engine's own updater is NOT used: it tracks upstream ePiframe releases,
 # which would replace the phrame fork. check_new_version=0 keeps the upstream
 # offer out of the WebUI.
@@ -289,6 +295,37 @@ run_playbook --tags release \
     -e "phrame_release_rev=${VERSION}" \
     >>"${STATE}/install.log" 2>&1 || {
     tail -20 "${STATE}/install.log" || true
+    # A failed install must never leave the frame unbootable. The release
+    # role flips `current` only after the slot is fully staged (end of
+    # services.yml), so `current` normally still points at the previous slot
+    # -- this restores it explicitly for the cases where it does not (a
+    # failure after the flip, or a release role from an older tag whose flip
+    # ran mid-install). A `current` pointing at an incomplete slot breaks
+    # the whole default-target chain and the next boot falls into rescue
+    # mode. The failed release is NOT blacklisted: an install can fail for
+    # transient reasons (pip network, full disk) and the next cycle retries
+    # against a frame that is still healthy on the old slot.
+    if [[ -n "${PREV}" && -f "${PREV}/units/phrame-engine.service" ]]; then
+        if [[ "${PREV}" != "$(readlink -f "${CURRENT}" 2>/dev/null || true)" ]]; then
+            ln -sfn "${PREV}" "${CURRENT}"
+            log "install failed; the symlink is restored to ${PREV}"
+        fi
+        # systemd may have re-read the (new) units mid-run; reload so the
+        # old release is the one loaded, and bring the services back up on it.
+        systemctl daemon-reload
+        systemctl restart phrame-engine.service phrame-preconvert.service || true
+        systemctl restart phrame-input.service phrame-power.service phrame-webui.service || true
+    else
+        # No complete previous slot (fresh install, or a pre-migration slot
+        # holding the engine only): there is nothing to boot into. Point the
+        # default target at multi-user.target so the next boot at least comes
+        # up with the OS running (maintenance mode) instead of a dangling
+        # target chain -- an operator decides what to do from there.
+        ln -sfn /lib/systemd/system/multi-user.target \
+            /etc/systemd/system/default.target
+        log "install failed with no complete previous slot; default target set" \
+            "to multi-user.target (the next boot is a maintenance boot)"
+    fi
     fail "release install failed (see ${STATE}/install.log)"
 }
 
