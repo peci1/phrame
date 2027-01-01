@@ -1,10 +1,10 @@
 {
-  "config_version": "v1.10.0",
+  "config_version": "v1.10.1",
   "engine": {
     "branch": "phrame",
     "commit": "f0659d59b9f63c60e5fc3e8a15dc7eff83c67167"
   },
-  "git_revision": "46277b30c05020c9ec60f7b7dbed4279fc249a87",
+  "git_revision": "1606f430a917314bbf2c8276041bd7ba2b494971",
   "plugins": [
     "phrame_captions",
     "phrame_ordering",
