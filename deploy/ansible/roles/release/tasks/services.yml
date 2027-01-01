@@ -143,6 +143,24 @@
     enabled: true
   when: fim_display.stdout | trim == '1' and not phrame_start | bool
 
+# The update-display watcher shows the update indicator while the updater
+# works (it watches /run/phrame/update-in-progress and commands fim). It was
+# staged but never enabled until now -- the update screen was never shown on
+# any frame. Only a fim frame can show it (the watcher commands fim); on an
+# fbi frame nothing would consume the image, so it stays unenabled there.
+- name: Enable and start the update display
+  ansible.builtin.systemd:
+    name: phrame-update-display.service
+    state: started
+    enabled: true
+  when: fim_display.stdout | trim == '1' and phrame_start | bool
+
+- name: Enable the update display without starting it
+  ansible.builtin.systemd:
+    name: phrame-update-display.service
+    enabled: true
+  when: fim_display.stdout | trim == '1' and not phrame_start | bool
+
 - name: Enable and start the input/power daemons
   ansible.builtin.systemd:
     name: "{{ item }}"

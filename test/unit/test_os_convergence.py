@@ -72,24 +72,28 @@ def test_convergence_is_marker_guarded() -> None:
     )
     # the marker is written only after a successful real run
     write = converge.index('echo "${VERSION}" >"${OS_CONVERGED_MARKER}"')
-    assert 'run_playbook --tags os' in converge[:write], (
+    assert "run_playbook --tags os" in converge[:write], (
         "the marker must be written only after the playbook succeeded"
     )
     assert "(DRY_RUN)" in converge[:write], (
-        "a --check run proves nothing about the real state and must not "
-        "record the marker"
+        "a --check run proves nothing about the real state and must not record the marker"
     )
 
 
 def test_a_failed_convergence_leaves_no_marker() -> None:
+    """Convergence is best-effort, but a failed run must retry: the failed
+    path returns before the marker is written."""
     text = _updater_text()
+    assert "converge_os ||" in text, (
+        "the converge_os call must tolerate failure (|| log WARNING), so a "
+        "broken OS playbook cannot block application updates"
+    )
     converge = text[text.index("converge_os() {") :]
     converge = converge.split("\n}")[0]
     failure = converge.index("return 1")
     write = converge.index('echo "${VERSION}"')
     assert failure < write, (
-        "the failed-run path must return before the marker is written, so "
-        "the next cycle retries"
+        "the failed-run path must return before the marker is written, so the next cycle retries"
     )
 
 
@@ -134,9 +138,7 @@ def test_the_device_file_src_templates_exist() -> None:
                 f"{task.name}: src must reference phrame_checkout, got {var}"
             )
             target = ROOT / "deploy/ansible" / ".." / ".." / tail.lstrip("/")
-            assert target.resolve().exists(), (
-                f"{task.name}: src resolves to the missing {tail}"
-            )
+            assert target.resolve().exists(), f"{task.name}: src resolves to the missing {tail}"
             checked += 1
     assert checked >= 6, "the device-file task files must still carry their srcs"
 

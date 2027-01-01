@@ -89,13 +89,22 @@ two channels drift; now there is one owner, the playbook.
 
 ## Amendment (2027-01): OS convergence is once per release, not every cycle
 
-Point 3 above has the updater invoke `--tags os` on every cycle. On a frame
-with a slow SD card that costs minutes of small-task latency per cycle for a
-playbook that changes nothing once the release is current. The updater now
-records the release it converged on (`/var/lib/phrame/updater/os-converged`)
-and skips the `--tags os` run when the target release already matches; a new
-tag re-converges, a failed run leaves no marker and retries, and removing the
-marker forces one. `--tags release` and `--tags fleet` are unchanged (the
-install runs only on a new release anyway; the fleet apply is cheap and
-independent). The per-cycle cost concern in the consequences above is reduced
+Point 3 above has the updater invoke `--tags os` on every cycle. On the bench
+frame's hardware a full convergence took ~35 minutes the first time -- two
+causes were found and fixed along the way: the device-file `src:` templates
+resolved the checkout one directory level short (every convergence *failed*,
+so nothing was ever marked converged and every cycle paid the full run), and
+ansible staged its per-task module files on the SD card (now tmpfs:
+`ansible_remote_tmp` in the inventory, `ANSIBLE_LOCAL_TEMP` in the units).
+With those fixed, a steady-state convergence costs 2-4 minutes.
+
+The six-hour timer still must not pay that for a playbook that changes
+nothing. The updater records the release it converged on
+(`/var/lib/phrame/updater/os-converged`) and skips the `--tags os` run when
+the target release already matches: a new tag re-converges, a failed run
+leaves no marker and retries, and removing the marker forces one.
+`--tags release` and `--tags fleet` are unchanged (the install runs only on a
+new release anyway; the fleet apply is cheap and independent -- and a
+config-only change reaches frames without a new app tag through the fleet
+channel). The per-cycle cost concern in the consequences above is reduced
 accordingly.

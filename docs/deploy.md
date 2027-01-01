@@ -7,7 +7,7 @@ The frames are **off most of the time** and have no keyboard, so everything is
 
 | Tag group | Mechanism | Covers |
 |---|---|---|
-| `os` | Ansible playbook, every update cycle (best-effort) | packages, units, users, network, watchdog, SD budget, unattended upgrades |
+| `os` | Ansible playbook, once per release (marker-guarded, best-effort) | packages, units, users, network, watchdog, SD budget, unattended upgrades |
 | `release` | Ansible playbook (`release` role) | engine + plugins + daemons + units + sudoers, A/B with a health gate |
 | `fleet` | Ansible playbook (`fleet` role) -> `apply_fleet_config.py` | hostname, centrally managed sources |
 
@@ -44,7 +44,7 @@ Who runs it:
 - **on the frame**: `phrame-update.sh` runs `--tags os` (best-effort,
   before the application check) **once per release** -- a marker file records
   the converged version, so a steady-state cycle skips it instead of paying
-  minutes of idempotent no-ops on the slow SD (a new tag re-converges; a
+  2-4 minutes of idempotent no-ops on the slow SD (a new tag re-converges; a
   failed run retries; removing the marker forces one) -- plus `--tags release`
   for the install and `--tags fleet` for the config apply, all from the
   verified checkout;

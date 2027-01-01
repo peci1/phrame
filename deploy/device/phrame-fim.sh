@@ -18,7 +18,12 @@
 # first boot, or a wiped data dir) show the welcome placeholder so the file
 # exists and the panel is not blank; the engine replaces it on the first change.
 
-PHOTO=/var/lib/phrame/data/photo.jpg
+# The display target. The engine re-links this file and sends fim a reload on
+# every photo change (patch 0020); the update-display watcher runs this same
+# script under a transient systemd unit with PHRAME_DISPLAY_PHOTO pointing at
+# the update image while an update is in progress -- the override exists so
+# there is one copy of fim's startup environment (below), not two.
+PHOTO="${PHRAME_DISPLAY_PHOTO:-/var/lib/phrame/data/photo.jpg}"
 WELCOME=/usr/local/share/phrame/welcome.jpg
 if [ ! -e "$PHOTO" ] && [ -f "$WELCOME" ]; then
     cp "$WELCOME" "$PHOTO"

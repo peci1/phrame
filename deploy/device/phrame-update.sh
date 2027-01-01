@@ -343,7 +343,17 @@ run_playbook --tags release \
         systemctl restart phrame-input.service phrame-power.service phrame-webui.service || true
         if [[ "$(sed -n 's/^fim_display=//p' /var/lib/phrame/config/config.cfg \
                 2>/dev/null | head -1)" == "1" ]]; then
-            systemctl restart phrame-fim.service || true
+            # While the update-display watcher holds the panel (its transient
+            # unit runs fim on the update image), restarting the resident
+            # service would put a second fim on screen -- skip it; the
+            # watcher's restore starts the service with the restored slot's
+            # script when the marker clears.
+            if ! systemctl is-active --quiet phrame-update-fim.service; then
+                systemctl restart phrame-fim.service || true
+            fi
+            # the update-display watcher is release code too, and it is the
+            # one that shows (and later clears) the update screen
+            systemctl restart phrame-update-display.service || true
         fi
     else
         # No complete previous slot (fresh install, or a pre-migration slot
@@ -371,7 +381,14 @@ log "restarting the application services"
 systemctl restart phrame-engine.service phrame-preconvert.service
 systemctl restart phrame-input.service phrame-power.service phrame-webui.service || true
 if [[ "${FIM_DISPLAY}" == "1" ]]; then
-    systemctl restart phrame-fim.service || true
+    # The update-display watcher takes fim over for the duration of the run
+    # (its transient unit owns the panel); restarting the resident service
+    # now would put a second fim on screen. The watcher's restore starts the
+    # service with the new slot's script when the marker clears.
+    if ! systemctl is-active --quiet phrame-update-fim.service; then
+        systemctl restart phrame-fim.service || true
+    fi
+    systemctl restart phrame-update-display.service || true
 fi
 
 # --- health gate -----------------------------------------------------------------
