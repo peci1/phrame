@@ -60,6 +60,19 @@ class TestValidConfig:
     def test_ip_host(self) -> None:
         assert share(host="192.168.1.50").host == "192.168.1.50"
 
+    def test_share_with_folders(self) -> None:
+        # the share may be a folder *inside* the share (a CIFS prefixpath):
+        # the owner pastes what the file browser shows, e.g. an smb:// URL's
+        # path below the server, spaces and diacritics and all
+        config = share(share="zalohy/Fotky/Mamka/Mamka")
+        assert config.source == "//nas.local/zalohy/Fotky/Mamka/Mamka"
+        config = share(share="ZALOHY/Fotky/Rodinné/19-07-05 Šumava s rodiči")
+        assert config.source == "//nas.local/ZALOHY/Fotky/Rodinné/19-07-05 Šumava s rodiči"
+
+    def test_share_folder_punctuation(self) -> None:
+        # the punctuation real folder names use survives validation
+        share(share="photos/(2024) trip's & friends, vol. 2 + more @ home #1")
+
 
 class TestUnsafeValues:
     @pytest.mark.parametrize(
@@ -77,6 +90,25 @@ class TestUnsafeValues:
     def test_rejects_unsafe_component(self, field: str, value: str) -> None:
         with pytest.raises(ShareConfigError):
             share(**{field: value})
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            "photos/",  # an empty folder at the end
+            "photos//more",  # an empty folder in the middle
+            "photos/../etc",  # a path escape
+            "photos/./x",
+            "photos/%s",  # a systemd specifier
+            "photos/a\nb",  # a line break ends the unit value
+            "photos/a\tb",  # a control character
+            "photos/ a",  # a leading space (the unit value is trimmed)
+            "photos/a ",  # a trailing space
+            "photos/a;b",  # shell metacharacters stay out of the unit
+        ],
+    )
+    def test_rejects_unsafe_share_folders(self, value: str) -> None:
+        with pytest.raises(ShareConfigError):
+            share(share=value)
 
     @pytest.mark.parametrize(
         "mount_point",

@@ -83,7 +83,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     share.add_argument("--name", default="", help="the share's name, also its source label")
     share.add_argument("--host", default="", help="the NAS host name or address")
-    share.add_argument("--share", default="", help="the share name on that host")
+    share.add_argument(
+        "--share", default="", help="the share name, optionally with folders below it"
+    )
     share.add_argument(
         "--mount-point", default="", help="where to mount it, e.g. /mnt/phrame/family"
     )

@@ -120,6 +120,13 @@ _STRINGS: dict[str, dict[str, str]] = {
     "share_name": {"cs": "Název", "en": "Name"},
     "share_host": {"cs": "Server", "en": "Host"},
     "share_share": {"cs": "Sdílená složka", "en": "Share"},
+    # the share field also takes folders below the share (a CIFS prefixpath
+    # mounts that folder as the root), so what a file browser shows below the
+    # server can be pasted here as it is -- spaces and diacritics included
+    "share_hint": {
+        "cs": "Název sdílené složky, volitelně s podcestí uvnitř ní (např. Zalohy/Fotky/Rodina)",
+        "en": "The share name, optionally with folders below it (e.g. Zalohy/Fotky/Rodina)",
+    },
     "share_user": {"cs": "Uživatel", "en": "User"},
     "share_password": {"cs": "Heslo", "en": "Password"},
     "share_mount": {"cs": "Montážní bod (nepovinné)", "en": "Mount point (optional)"},

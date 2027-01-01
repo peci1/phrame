@@ -33,6 +33,10 @@ _SAFE = re.compile(r"[A-Za-z0-9._-]+")
 _SAFE_PATH = re.compile(r"/[A-Za-z0-9._/-]*")
 # SMB protocol versions mount.cifs accepts
 _SMB_VERSION = re.compile(r"(NT1|[23](\.\d+){0,2})")
+# What a folder inside a share may carry beyond letters and digits: the
+# punctuation real folder names use. Control characters, '%' (a systemd unit
+# would read it as a specifier) and anything that could end the value stay out.
+_FOLDER_EXTRA = " ._-'()&,@+#"
 
 
 class ShareConfigError(ValueError):
@@ -44,6 +48,41 @@ def _require_safe(value: str, field: str) -> None:
         raise ShareConfigError(
             f"{field} {value!r} may only contain letters, digits, '.', '_' and '-'"
         )
+
+
+def _require_share(value: str) -> None:
+    """Validate the share: its name, then the folders below it.
+
+    The first path component is the share name and must be a plain safe token.
+    The components after it are a *prefixpath* -- folders inside the share,
+    which mount.cifs mounts as the root of the mount (``//host/share/photos``
+    mounts ``photos``). Folder names are real-world names, so they may carry
+    letters of any script, spaces and the punctuation above; what they may not
+    carry is anything that could break the systemd unit the value lands in:
+    line breaks and control characters, '%' (a specifier), path escapes, an
+    empty or '.'/'..' component, or a leading/trailing space (the unit value
+    is trimmed, so such a name would silently mount something else).
+    """
+    components = value.split("/")
+    if not _SAFE.fullmatch(components[0]):
+        raise ShareConfigError(
+            f"share name {components[0]!r} may only contain letters, digits, '.', '_' and '-'"
+        )
+    for component in components[1:]:
+        if not component or component in (".", ".."):
+            raise ShareConfigError(f"share {value!r} has an empty or '.'/'..' folder")
+        if component != component.strip(" "):
+            raise ShareConfigError(
+                f"folder {component!r} of share {value!r} starts or ends with a space"
+            )
+        for char in component:
+            if char == " " or char.isalnum() or char in _FOLDER_EXTRA:
+                continue
+            raise ShareConfigError(
+                f"folder {component!r} of share {value!r} may not contain {char!r}; "
+                f"folders may only contain letters, digits, spaces and "
+                f"{' '.join(repr(c) for c in sorted(set(_FOLDER_EXTRA)))}"
+            )
 
 
 @dataclass(frozen=True)
@@ -72,7 +111,7 @@ class ShareConfig:
     def __post_init__(self) -> None:
         _require_safe(self.name, "name")
         _require_safe(self.host, "host")
-        _require_safe(self.share, "share")
+        _require_share(self.share)
         self._require_mount_point()
         self._require_user()
         if "\n" in self.password or "\r" in self.password:

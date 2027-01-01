@@ -133,6 +133,10 @@
       <label for="share-host">{{ S.share_host }}</label>
       <input id="share-host" type="text" autocomplete="off" autocapitalize="off">
       <label for="share-share">{{ S.share_share }}</label>
+      <!-- the share name, optionally with folders below it (a CIFS prefixpath
+           mounts that folder as the root of the mount), so what a file browser
+           shows below the server can be pasted here as it is -->
+      <div class="src-hint">{{ S.share_hint }}</div>
       <input id="share-share" type="text" autocomplete="off" autocapitalize="off">
       <label for="share-user">{{ S.share_user }}</label>
       <input id="share-user" type="text" autocomplete="off" autocapitalize="off">

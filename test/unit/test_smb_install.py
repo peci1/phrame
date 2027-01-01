@@ -106,6 +106,19 @@ def test_add_writes_the_credentials_file_for_the_engine_user(paths: InstallPaths
     assert result["ok"] is True
 
 
+def test_add_enables_the_mount_unit(paths: InstallPaths) -> None:
+    """The unit is a boot mount: without the enable the share would silently
+    disappear at the next reboot, however well it mounts today."""
+    runner = Runner()
+    add(share_data(), "s3cret", paths=paths, runner=runner)
+    assert runner.ran("systemctl", "enable", "mnt-phrame-family.mount")
+    # enabled before started: a share that mounts now must also mount at boot
+    commands = [" ".join(argv) for argv in runner.calls]
+    assert commands.index("systemctl enable mnt-phrame-family.mount") < commands.index(
+        "systemctl start mnt-phrame-family.mount"
+    )
+
+
 def test_the_password_never_reaches_the_unit(paths: InstallPaths) -> None:
     add(share_data(), "s3cret", paths=paths, runner=Runner())
     text = unit_file(paths).read_text(encoding="utf-8")

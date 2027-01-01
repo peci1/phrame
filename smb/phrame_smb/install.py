@@ -110,10 +110,13 @@ def add(
     _write_unit(config, credentials, paths=paths)
     runner(["systemctl", "daemon-reload"])
     try:
+        # enable before start: the unit is a boot mount, and without the enable
+        # the share would silently disappear at the next reboot
+        runner(["systemctl", "enable", config.mount_unit_name])
         runner(["systemctl", "start", config.mount_unit_name])
     except InstallError as error:
-        # not fatal: the units are installed, the next boot mounts the share and
-        # the engine reports the folder as unavailable until then
+        # not fatal: the units are installed and enabled, the next boot mounts
+        # the share and the engine reports the folder as unavailable until then
         result["error"] = str(error)
         logger.info("share %s installed but not mounted: %s", config.name, error)
         return result
