@@ -1,0 +1,79 @@
+---
+# release: the application into its A/B slot -- the migrated setup.sh
+# (ADR 0023). Every ownership/permission subtlety of setup.sh carries over
+# verbatim; they are the least testable part of the system and must not be
+# reinvented. The steps below follow setup.sh section by section, in order.
+#
+# Runs on a live frame only (the image ships no application; it arrives on
+# first boot through the bootstrap). Invoked by phrame-update.sh /
+# phrame-bootstrap.sh from the verified checkout, and by rollback
+# convergence against the previous release's tag with
+# phrame_converge_only=true (re-assert the built slot without rebuilding it).
+
+- name: The release role installs on a live frame
+  ansible.builtin.assert:
+    that:
+      - not phrame_image_build | bool
+    fail_msg: >-
+      the release role runs on a live frame; image builds ship no application
+      (it arrives on first boot through phrame-bootstrap.sh)
+
+- name: The release needs a repository checkout
+  ansible.builtin.assert:
+    that:
+      - phrame_repo_root | length > 0
+    fail_msg: >-
+      phrame_repo_root must point at the verified checkout the release is
+      installed from (the updater passes it; for a manual run, pass
+      -e phrame_repo_root=/path/to/checkout)
+
+- name: Resolve the release variables
+  ansible.builtin.set_fact:
+    phrame_engine_tarball: >-
+      {{ phrame_engine_tarball or (phrame_repo_root + '/deploy/device/dist/epiframe-src.tar.gz') }}
+    phrame_app_dir: /opt/phrame
+    phrame_releases_dir: /opt/phrame/releases
+
+- name: Default the release label (engine version + repo sha)
+  when: phrame_release_rev | length == 0
+  block:
+    - name: Read the engine version from the tarball
+      ansible.builtin.shell:
+        cmd: >-
+          tar -xzOf "{{ phrame_engine_tarball }}" epiframe/pyproject.toml 2>/dev/null
+          | sed -n 's/^version *= *"\([^"]*\)".*/\1/p' | head -1
+        executable: /bin/bash
+      register: rev_version
+      failed_when: false
+      when: not phrame_converge_only | bool
+
+    - name: Read the checkout's sha
+      ansible.builtin.command:
+        cmd: git -C {{ phrame_repo_root }} rev-parse --short HEAD
+      register: rev_sha
+      failed_when: false
+
+    - name: Compose the release label
+      ansible.builtin.set_fact:
+        phrame_release_rev: >-
+          {{ ((rev_version.stdout | default('') | trim) or 'dev')
+             + ((('+' + rev_sha.stdout | trim) if rev_sha.rc == 0 else '')) }}
+
+- name: Resolve the slot paths
+  ansible.builtin.set_fact:
+    phrame_release_dir: >-
+      {{ phrame_release_dir or (phrame_releases_dir + '/' + phrame_release_rev) }}
+    phrame_current: /opt/phrame/current
+    phrame_venv: /opt/phrame/venv
+
+- name: Install the release
+  ansible.builtin.include_tasks: install.yml
+
+- name: Re-assert the stable paths, configuration and sudoers
+  ansible.builtin.include_tasks: link.yml
+
+- name: Stage the units, root helpers, share files and daemons
+  ansible.builtin.include_tasks: units.yml
+
+- name: Re-assert the services and the default boot target
+  ansible.builtin.include_tasks: services.yml

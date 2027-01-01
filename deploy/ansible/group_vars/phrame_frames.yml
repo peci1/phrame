@@ -2,27 +2,40 @@
 # Fleet-wide knobs for the phrame roles. Per-device overrides (hostname,
 # display size, button profile) are placed at imaging time and are NOT
 # committed here -- no secrets, no per-device state in the config repo.
+#
+# The playbook is dual-mode (ADR 0023): the same roles configure a mounted
+# image on the build host (phrame_image_build=true, phrame_root=<mount>) and
+# a running frame (the defaults below). The updater invokes it from the
+# verified checkout every cycle; prepare_rootfs.sh / setup.sh are thin
+# wrappers around it.
 
 # Unprivileged service user that runs the engine + daemons.
 phrame_user: phrame
 phrame_group: phrame
 phrame_home: /var/lib/phrame
-phrame_dir: /opt/phrame # engine + plugins + patches (the app slot)
-phrame_cache_dir: /var/lib/phrame/cache # reserved; the render cache lives
+phrame_dir: /opt/phrame  # engine + plugins + patches (the app slot)
+phrame_cache_dir: /var/lib/phrame/cache  # reserved; the render cache lives
 # under the engine's data dir (patch 0005) and its quota is the preconvert
 # plugin's own config.cfg -- neither is an environment variable, so no
 # fleet drop-in sets one
 
+# Dual-mode execution (see docs/ansible/README.md):
+#   phrame_root        every path is prefixed with it; "/" is a live frame
+#   phrame_image_build true only for an offline image chroot (apt via chroot,
+#                      wants-symlinks instead of systemd, bootstrap install)
+phrame_root: /
+phrame_image_build: false
+
 # Base OS packages: the display engine + preprocessing + the Python runtime.
 # ImageMagick does the preprocessing; fim is the resident display engine the
-# shipped config uses (fim_display=1, ADR 0006) and fbi the fallback. Kept in
-# sync with the image recipe (deploy/image/prepare_rootfs.sh) -- a frame
-# reached by ansible-pull must end up with exactly the packages a freshly
-# imaged one has.
+# shipped config uses (fim_display=1, ADR 0006) and fbi the fallback. This is
+# the single package list -- image builds and live convergence runs install
+# exactly the same set (the old split between the image recipe and this file
+# had already drifted).
 #
 # This list is the OS-level package channel for frames already in the field:
-# ansible-pull applies it on every timer tick, so adding a package here is how
-# an OS-level dependency reaches deployed frames without a reflash.
+# the updater applies it on every cycle, so adding a package here is how an
+# OS-level dependency reaches deployed frames without a reflash.
 #
 # Python *libraries* are not in it: every phrame process runs from the
 # production venv, whose dependencies deploy/device/requirements.txt lists. A
@@ -43,10 +56,24 @@ phrame_base_packages:
   - unattended-upgrades
   - cron
   - minisign
+  - locales
+  # ansible-core: the updater itself runs this playbook on every cycle
+  # (ADR 0023) -- a hard dependency of the OS-config channel, not a nicety.
+  - ansible-core
   # vim: the test case for pushing OS-level packages to already-deployed
-  # frames through ansible-pull. Nothing on a frame needs an editor; it is here
-  # to prove the channel works end to end before anything important rides it.
+  # frames. Nothing on a frame needs an editor; it is here to prove the
+  # channel works end to end before anything important rides it.
   - vim
+
+# The things that must run before a venv exists (ADR 0005): the bootstrap is
+# pure shell; first-boot provisioning raises the setup access point on a
+# frame that has no network and so cannot wait for the application. The
+# provisioning code's import list is pinned by
+# test/unit/test_provision_first_boot.py.
+phrame_provisioning_packages:
+  - python3-segno
+  - python3-pil
+  - fonts-dejavu-core
 
 # Locale + timezone (Czech diacritics in captions need a UTF-8 locale).
 phrame_locale: cs_CZ.UTF-8
@@ -60,11 +87,21 @@ phrame_watchdog_kernel_sec: 15
 # Reboot window for unattended OS upgrades (frames are off most of the time;
 # a reboot only happens inside this window, and an app update commits on it).
 phrame_reboot_window: "02:00..05:00"
-phrame_reboot_time: "03:00" # inside the window above
+phrame_reboot_time: "03:00"  # inside the window above
 
-# The signed config repo ansible-pull tracks (this repository) and the pinned
-# revision: the product branch `main` (signed releases are tagged there), or a
-# single tag/commit to hold the channel at one release. pull.sh verifies the
-# checkout's signature either way.
-phrame_config_repo: https://github.com/peci1/phrame.git
-phrame_config_version: main
+# --- the release role (the migrated deploy/device/setup.sh) ----------------
+# The updater passes these per run; the defaults make a manual
+# `ansible-playbook --tags release` work from a checkout.
+phrame_repo_root: ""  # the verified checkout the release is installed from
+phrame_engine_tarball: ""  # default: <repo>/deploy/device/dist/epiframe-src.tar.gz
+phrame_release_rev: ""  # release label; default: engine version + repo sha
+phrame_release_dir: ""  # override for rollback convergence (an existing slot)
+phrame_start: true  # enable + start the services (setup.sh --no-start)
+phrame_install_daemons: true  # install the input/power/webui daemons (--no-daemons)
+phrame_force_config: false  # overwrite an existing config.cfg (--force-config)
+phrame_converge_only: false  # re-assert a built slot without rebuilding it
+
+# --- the fleet role ---------------------------------------------------------
+# The fleet-config checkout to apply (phrame-fleet-config); empty skips the
+# step. The updater passes its own verified checkout here.
+phrame_fleet_dir: ""

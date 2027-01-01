@@ -1,0 +1,38 @@
+---
+# boot: every boot-partition edit that needs no fleet data -- the panel
+# console heal (cmdline.txt) and the ARM I2C bus line (config.txt). These
+# steps used to live split between `trim` and `tweaks`, each with its own
+# guard behaviour; here they share one boot-partition guard, so every boot
+# edit behaves the same when the partition is not mounted.
+#
+# Tagged [os, tail] like its predecessors: image build, every update cycle
+# against a live frame, and --tail/--live. (The fleet-driven boot
+# generation -- user-data, network-config, the managed config.txt block --
+# stays in prepare_boot.py on the build host; this role is the root,
+# fleet-free, convergent side.)
+#
+# The boot partition is mounted at <root>/boot/firmware (image) or
+# /boot/firmware (live) -- the same path either way, because the rootfs and
+# the boot partition share the /boot/firmware mount point.
+
+- name: Check for the boot partition
+  ansible.builtin.stat:
+    path: "{{ phrame_root }}/boot/firmware/config.txt"
+  register: boot_config
+
+- name: Warn and skip the boot edits when the boot partition is not mounted
+  ansible.builtin.debug:
+    msg: >-
+      warning: {{ phrame_root }}/boot/firmware/config.txt is missing -- the
+      boot partition is probably not mounted; the panel-console heal and the
+      I2C dtparam were not applied (prepare_boot.sh will refuse to run
+      without it).
+  when: not boot_config.stat.exists
+
+- name: Heal the panel console
+  ansible.builtin.include_tasks: console-heal.yml
+  when: boot_config.stat.exists
+
+- name: ARM I2C bus (TPhat input)
+  ansible.builtin.include_tasks: i2c-arm.yml
+  when: boot_config.stat.exists

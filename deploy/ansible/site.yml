@@ -1,20 +1,82 @@
 ---
-# phrame fleet configuration -- the ansible-pull playbook.
+# phrame system-state manager (ADR 0023) -- the single declarative definition
+# of "a configured frame", split into three tag groups:
 #
-# Applied to each frame (localhost, pull mode) by deploy/ansible/pull.sh on a
-# timer. Idempotent: a frame that is already correct changes nothing, so the
-# timer can run on every boot. OS/config only -- everything the repo ships
-# (engine, plugins, daemons, helpers, units, sudoers) lives in the A/B release
-# slot and is the engine updater's job (ADR 0004), never ansible's.
+#   os       base, network, users, watchdog, tweaks, boot, trim, updates,
+#            phrame -- the operating system. Run at image-build time
+#            (prepare_rootfs.sh, phrame_image_build=true against the mounted
+#            root) and on a running frame every update cycle (best-effort
+#            convergence).
+#   release  the application into its A/B slot -- the migrated setup.sh.
+#            Invoked by phrame-update.sh / phrame-bootstrap.sh after the
+#            signature of the checkout was verified, and by rollback
+#            convergence against the previous release's tag.
+#   fleet    hostname + source reconciliation via deploy/apply_fleet_config.py
+#            from the verified fleet-config checkout.
+#
+# Dual-mode (docs/ansible/README.md): every path is prefixed with
+# phrame_root ("/" on a live frame); phrame_image_build=true switches the
+# handful of tasks that cannot run against an offline chroot (apt, systemd,
+# hostnamectl) to their file-level equivalents.
+#
+# Idempotent: a frame that is already correct changes nothing.
 - name: Configure a phrame frame
   hosts: phrame_frames
   connection: local
   become: true
+  gather_facts: false
+
+  pre_tasks:
+    - name: Compute the execution context
+      ansible.builtin.set_fact:
+        # command prefix: chroot into the image, or run directly. A plain
+        # string, not a list: the command module stringifies list values
+        # (including their quotes) instead of splitting them into argv.
+        phrame_exec_prefix: "{{ 'chroot ' ~ phrame_root ~ ' ' if phrame_image_build else '' }}"
+        # live-frame tasks (systemd, hostnamectl, sysctl) only ever run with
+        # the target's own root mounted at /. Rendered as the strings
+        # "True"/"False" (set_fact template result); the guards pair it with
+        # `not phrame_image_build`, which is what decides in practice.
+        phrame_is_live: "{{ phrame_root == '/' }}"
+      tags: [always]
+    - name: Prepare the image chroot
+      ansible.builtin.include_tasks: tasks/image_chroot.yml
+      when: phrame_image_build
+      tags: [always]
 
   roles:
-    - role: base # packages, locale, timezone, noatime, hostname
-    - role: network # NetworkManager, Wi-Fi powersave off, firmware pin
-    - role: users # unprivileged service user + state directories
-    - role: watchdog # hardware watchdog (bcm2835-wdt)
-    - role: phrame # the pull mechanism + device profile (never the app slot)
-    - role: updates # unattended-upgrades, reboot window, log rotation
+    - role: base
+      tags: [os]
+    - role: network
+      tags: [os]
+    - role: users
+      tags: [os]
+    - role: watchdog
+      tags: [os]
+    # hostname/sysctl/SD-budget: the steps --tail/--live ran without
+    # re-provisioning. A separate role (not tag-marked includes inside
+    # base): include-level tags cannot opt out of an --tags os run, and
+    # the base role's apt/locale steps must not run in tail mode.
+    - role: tweaks
+      tags: [os, tail]
+    # every boot-partition edit that needs no fleet data (panel-console
+    # heal, I2C bus line); the fleet-driven boot generation stays in
+    # prepare_boot.py on the build host.
+    - role: boot
+      tags: [os, tail]
+    - role: trim
+      tags: [os, tail]
+    - role: updates
+      tags: [os]
+    - role: phrame
+      tags: [os]
+    - role: release
+      tags: [release]
+    - role: fleet
+      tags: [fleet]
+
+  post_tasks:
+    - name: Tear the image chroot down
+      ansible.builtin.include_tasks: tasks/image_chroot_teardown.yml
+      when: phrame_image_build
+      tags: [always]

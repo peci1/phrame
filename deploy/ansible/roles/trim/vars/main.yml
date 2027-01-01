@@ -1,0 +1,50 @@
+---
+# Boot-trim lists, migrated verbatim from prepare_rootfs.sh -- the comments
+# carry the hard-won knowledge.
+#
+# Units a frame does not need. Masked (a symlink to /dev/null) so they cannot
+# start even as a dependency of a target that is pulled in: cloud-init re-runs
+# on every boot (~24 s here) and rfkill/bluetooth/alsa are dead weight on a
+# photo frame. Masking is idempotent and reversible (remove the symlink).
+phrame_trim_mask:
+  - cloud-init.service
+  - cloud-init-local.service
+  - cloud-init-config.service
+  - cloud-init-main.service
+  - cloud-init-network.service
+  - cloud-init-final.service
+  - cloud-init-seed.service
+  - cloud-init-hotplugd.socket
+  - rpi-resize-swap-file.service
+  - systemd-rfkill.service
+  - systemd-rfkill.socket
+  - bluetooth.target
+  - alsa-restore.service
+  - alsa-state.service
+  - alsa-utils.service
+  - sound.target
+  # A login prompt on the panel is never wanted, so getty is masked: no prompt
+  # and no getty cursor over the photo fim draws. The kernel console token
+  # itself stays on the cmdline -- the frame needs it to boot (panel console).
+  - getty@tty1.service
+  - console-getty.service
+
+# Units that only block or idle at boot: removed from their wants/ symlinks
+# (what `systemctl disable` does) rather than masked, so a future re-enable is
+# one `systemctl enable` away. avahi-daemon is deliberately NOT touched.
+phrame_trim_disable:
+  - NetworkManager-wait-online.service
+  - serial-getty@ttyAMA0.service
+  - serial-getty@ttyS0.service
+
+# Generated units: rpi-swap-generator rewrites these into /run on every
+# reload, so unit_exists() never sees them and they cannot go in
+# phrame_trim_mask. The zram writeback timer/service target the on-card
+# swapfile this image does not have, and once rpi-resize-swap-file.service is
+# masked above they fail outright -- the timer fires 3 h after boot and lands
+# in failed state. A mask symlink under /etc/systemd/system outranks the
+# generator's copy under /run/systemd/generator, so the mask survives every
+# reload.
+phrame_trim_mask_generated:
+  - rpi-zram-writeback.timer
+  - rpi-zram-writeback.service

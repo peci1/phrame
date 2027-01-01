@@ -1,0 +1,186 @@
+---
+# units.yml -- the "systemd units and root helpers" section of setup.sh, plus
+# the daemon units and the per-device input profile. Every unit and root
+# helper is staged into the release slot and linked from its stable path, so a
+# rollback reverts them together with the code they run -- the units and the
+# release belong to each other (ADR 0004).
+#
+# Staging copies only when the checkout's file is newer than the slot's (or
+# missing), so a re-run at the same release is a no-op; the symlinks are
+# re-asserted every run (they are what a rollback flips).
+
+- name: Create the slot's units, bin and share directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: "0755"
+  loop:
+    - "{{ phrame_release_dir }}/units"
+    - "{{ phrame_release_dir }}/bin"
+    - "{{ phrame_release_dir }}/share"
+    - /usr/local/share/phrame
+
+- name: Stage the systemd units into the slot
+  ansible.builtin.shell:
+    cmd: |
+      set -eu
+      src="{{ phrame_repo_root }}/{{ item.src }}"
+      dst="{{ phrame_release_dir }}/units/{{ item.name }}"
+      if [ ! -e "$dst" ] || [ "$src" -nt "$dst" ]; then
+          install -m 0644 "$src" "$dst"
+          echo staged
+      fi
+      ln -sfn "{{ phrame_current }}/units/{{ item.name }}" "/etc/systemd/system/{{ item.name }}"
+    executable: /bin/bash
+  loop:
+    # the frame's units are gathered under phrame.target (the default boot
+    # target), so a maintenance boot into multi-user.target does not run the
+    # frame
+    - { src: deploy/device/phrame.target, name: phrame.target }
+    - { src: deploy/device/phrame-engine.service, name: phrame-engine.service }
+    - { src: plugins/phrame_preconvert/phrame-preconvert.service, name: phrame-preconvert.service }
+    # First-boot provisioning (ADR 0005): ordered before the engine and before
+    # the bootstrap, and it disables itself once the frame has a network --
+    # enabling it on an already provisioned frame is a harmless one-shot check.
+    # The unit runs through the wrapper rather than the venv directly: on a
+    # factory-fresh frame the venv does not exist yet, and provisioning is what
+    # brings the network up so this very run can continue.
+    - { src: provision/phrame_provision/phrame-provision.service, name: phrame-provision.service }
+    # The resident fim display (the fim_display setting): a wrapper runs fim on
+    # the shown photo and listens for the engine's reload commands.
+    - { src: deploy/device/phrame-fim.service, name: phrame-fim.service }
+    # The application update channel (ADR 0004): phrame-update.sh pulls the
+    # pinned signed revision, builds it, A/B-swaps the release and health-gates
+    # it (rollback + blacklist on failure). The timer is jittered + Persistent:
+    # an off frame catches up on its next boot.
+    - { src: deploy/device/phrame-update.service, name: phrame-update.service }
+    - { src: deploy/device/phrame-update.timer, name: phrame-update.timer }
+    # The update display service watches for the update marker and tells fim to
+    # show the update indicator image while an update is in progress.
+    - { src: deploy/device/phrame-update-display.service, name: phrame-update-display.service }
+  loop_control:
+    label: "{{ item.name }}"
+  register: unit_stage
+  changed_when: "'staged' in unit_stage.stdout"
+
+# stage_bin: root helper commands. sudo executes these as root, hence root
+# ownership (chowned at the end of services.yml).
+- name: Stage the root helpers into the slot
+  ansible.builtin.shell:
+    cmd: |
+      set -eu
+      src="{{ phrame_repo_root }}/{{ item.src }}"
+      dst="{{ phrame_release_dir }}/bin/{{ item.name }}"
+      if [ ! -e "$dst" ] || [ "$src" -nt "$dst" ]; then
+          install -m 0755 "$src" "$dst"
+          echo staged
+      fi
+      ln -sfn "{{ phrame_current }}/bin/{{ item.name }}" "/usr/local/bin/{{ item.name }}"
+    executable: /bin/bash
+  loop:
+    - { src: deploy/device/phrame-provision.sh, name: phrame-provision.sh }
+    # The resident fim display wrapper (fim_display=1).
+    - { src: deploy/device/phrame-fim.sh, name: phrame-fim.sh }
+    # Manual Wi-Fi re-provisioning (the Wifi key / `sudo phrame-ap`): stops the
+    # slideshow, raises the access point + captive portal, shows the QR on the
+    # panel and restores the slideshow.
+    - { src: deploy/device/phrame-ap.sh, name: phrame-ap }
+    # Cancelling that access point (a press of the same key while it is up).
+    - { src: deploy/device/phrame-ap-cancel.sh, name: phrame-ap-cancel }
+    # The phone web UI's Wi-Fi tab connects to a network through this root
+    # helper; the passphrase goes in on the helper's stdin, never on a command
+    # line.
+    - { src: deploy/device/phrame-wifi, name: phrame-wifi }
+    # The Sources tab adds and removes an SMB share through this root helper:
+    # it writes the 0600 credentials file, installs the generated read-only
+    # .mount unit and mounts it (ADR 0015).
+    - { src: deploy/device/phrame-smb, name: phrame-smb }
+    # The application update channel.
+    - { src: deploy/device/phrame-update.sh, name: phrame-update.sh }
+    - { src: deploy/device/phrame-update-display.sh, name: phrame-update-display.sh }
+  loop_control:
+    label: "{{ item.name }}"
+  register: bin_stage
+  changed_when: "'staged' in bin_stage.stdout"
+
+# The welcome image and the status-bar font (ADR 0021: the RPi OS
+# Lat2-VGA14.psf.gz has a corrupted 0xC9 glyph -- 'ř' renders as a fragment --
+# so fim uses this bundled known-good Latin-2 VGA14 font, public domain; the
+# wrapper falls back to the system font when the bundled one is missing).
+- name: Install the share files into the slot
+  ansible.builtin.shell:
+    cmd: |
+      set -eu
+      src="{{ phrame_repo_root }}/{{ item.src }}"
+      dst="{{ phrame_release_dir }}/share/{{ item.name }}"
+      if [ ! -e "$dst" ] || [ "$src" -nt "$dst" ]; then
+          install -m 0644 "$src" "$dst"
+          echo staged
+      fi
+      ln -sfn "{{ phrame_current }}/share/{{ item.name }}" "/usr/local/share/phrame/{{ item.name }}"
+    executable: /bin/bash
+  loop:
+    - { src: deploy/device/phrame-welcome.jpg, name: welcome.jpg }
+    # The update indicator shown while an update is actively in progress
+    - { src: deploy/device/phrame-update.jpg, name: update.jpg }
+    - { src: deploy/device/Lat2-VGA14.psf.gz, name: Lat2-VGA14.psf.gz }
+  loop_control:
+    label: "{{ item.name }}"
+  register: share_stage
+  changed_when: "'staged' in share_stage.stdout"
+
+# --- the daemons ---------------------------------------------------------------
+- name: Install the daemon units
+  when: phrame_install_daemons | bool
+  block:
+    - name: Stage the daemon units
+      ansible.builtin.shell:
+        cmd: |
+          set -eu
+          src="{{ phrame_repo_root }}/{{ item.src }}"
+          dst="{{ phrame_release_dir }}/units/{{ item.name }}"
+          if [ ! -e "$dst" ] || [ "$src" -nt "$dst" ]; then
+              install -m 0644 "$src" "$dst"
+              echo staged
+          fi
+          ln -sfn "{{ phrame_current }}/units/{{ item.name }}" "/etc/systemd/system/{{ item.name }}"
+        executable: /bin/bash
+      loop:
+        - { src: input/phrame_input/phrame-input.service, name: phrame-input.service }
+        - { src: power/phrame_power/phrame-power.service, name: phrame-power.service }
+        - { src: webui/phrame_webui/phrame-webui.service, name: phrame-webui.service }
+      loop_control:
+        label: "{{ item.name }}"
+      register: daemon_unit_stage
+      changed_when: "'staged' in daemon_unit_stage.stdout"
+
+    # The daemons run on the system python (the OS layer); their packages live
+    # under /opt/phrame/src (plus the plugins symlink). A drop-in keeps the
+    # committed units generic.
+    - name: Give the daemon units the src path
+      ansible.builtin.copy:
+        content: |
+          [Service]
+          Environment=PYTHONPATH=/opt/phrame/src
+        dest: "/etc/systemd/system/{{ item }}.service.d/path.conf"
+        mode: "0644"
+      loop:
+        - phrame-input
+        - phrame-power
+        - phrame-webui
+
+    # The per-device input profile: the committed example IS the product
+    # default -- the frames carry both a TPhat button board and a touch screen
+    # (backend: [tphat, touch]), with the product's key/zone bindings. A frame
+    # with different hardware edits its own copy; an existing profile.yaml is
+    # never overwritten. The path the input unit reads (--profile), matching
+    # the phrame role's location under phrame_home.
+    - name: Seed the default input profile (when none exists)
+      ansible.builtin.copy:
+        src: "{{ phrame_repo_root }}/input/profile.example.yaml"
+        dest: "{{ phrame_home }}/profile.yaml"
+        remote_src: true
+        owner: "{{ phrame_user }}"
+        group: "{{ phrame_group }}"
+        mode: "0640"
+        force: false

@@ -1,6 +1,7 @@
 # Migration plan: Ansible as the single system-state manager
 
-- Status: **proposal** (plan only; no code changes yet)
+- Status: **implemented** (ADR 0023; hardware-verification gates below remain
+  for the bench frame)
 - Scope: migrate the setup steps currently spread across
   `deploy/image/prepare_rootfs.sh`, `deploy/device/setup.sh`,
   `deploy/device/phrame-bootstrap.sh`, `deploy/device/phrame-update.sh` and
@@ -55,18 +56,18 @@ What configures a frame today, and where:
 | Service user, group, state dirs | `prepare_rootfs.sh` + `setup.sh` + `users` role (three copies) | `users` role (one copy) |
 | Base apt packages | `prepare_rootfs.sh` list + `group_vars` list (two lists, already drifted: image has `python3-segno`, `python3-pil`, `fonts-dejavu-core`, `locales`, `ansible-core`; group_vars has `patch`, `fbi`, `vim`) | `base` role, single `phrame_base_packages` + `phrame_provisioning_packages` |
 | Locale, timezone | `prepare_rootfs.sh` + `base` role | `base` role |
-| SD-card write budget (journald, rsyslog, zram, swapfile) | `prepare_rootfs.sh` + `base` role + `sd-hardening.sh` (three copies) | `base` role |
+| SD-card write budget (journald, rsyslog, zram, swapfile) | `prepare_rootfs.sh` + `base` role + `sd-hardening.sh` (three copies) | `tweaks` role |
 | Watchdog (`RuntimeWatchdogSec`) | `prepare_rootfs.sh` + `watchdog` role | `watchdog` role |
 | Boot trim (mask/disable units) | `prepare_rootfs.sh` only | new `trim` role |
-| `console=tty1` panel console | `prepare_rootfs.sh` only | `trim` role (boot-file edit, mode-aware path) |
-| Kernel console loglevel sysctl | `prepare_rootfs.sh` only | `base` role |
-| `dtparam=i2c_arm=on` fallback | `prepare_rootfs.sh` only | `base` role (image/`--tail`/`--live` fallback; `prepare_boot.py` owns the generated block otherwise) |
+| `console=tty1` panel console | `prepare_rootfs.sh` only | `boot` role (boot-file edit, mode-aware path) |
+| Kernel console loglevel sysctl | `prepare_rootfs.sh` only | `tweaks` role |
+| `dtparam=i2c_arm=on` fallback | `prepare_rootfs.sh` only | `boot` role (image/`--tail`/`--live` fallback; `prepare_boot.py` owns the generated block otherwise) |
 | Bootstrap + provisioning unit install, `phrame.target` default | `prepare_rootfs.sh` only | `base` role (image mode) — idempotent no-op on live frames |
 | NetworkManager, Wi-Fi powersave | `network` role only | `network` role |
 | Unattended upgrades, logrotate | `updates` role only | `updates` role |
 | Application release slot (tarball, `current` symlink, venv, units, sudoers, helpers, share) | `setup.sh` | new `release` role (tag `release`) |
 | Per-device input profile | `setup.sh` + `phrame` role | `phrame` role |
-| Hostname | `prepare_rootfs.sh` + `apply_fleet_config.py` + `base` role (three copies) | `base` role (`hostname` module live, file write offline) |
+| Hostname | `prepare_rootfs.sh` + `apply_fleet_config.py` + `base` role (three copies) | `tweaks` role (`hostnamectl` live, file write offline); fleet applier keeps its own live apply |
 | Photo-source reconciliation (config.cfg union) | `apply_fleet_config.py` | stays a Python helper, invoked by the `fleet` role (see §6) |
 | ansible-pull fetch/verify/apply loop | `pull.sh` + `ansible-pull-phrame.{service,timer}` | **deleted** — updater invokes `ansible-playbook` |
 
@@ -104,7 +105,7 @@ Single entry point `deploy/ansible/site.yml`, split by **tags**:
 
 | Tag | Roles | Invoked by |
 |---|---|---|
-| `os` | `base`, `network`, `users`, `watchdog`, `trim`, `updates`, `phrame` | image build; updater every cycle (best-effort); `prepare.sh --live` |
+| `os` | `base`, `network`, `users`, `watchdog`, `tweaks`, `boot`, `trim`, `updates`, `phrame` | image build; updater every cycle (best-effort); `prepare.sh --live` |
 | `release` | `release` (the migrated `setup.sh`) | updater/bootstrap install; rollback convergence; image build seeds nothing (app arrives on first boot, as today) |
 | `fleet` | `fleet` (hostname + source reconciliation) | updater/bootstrap every cycle (best-effort) |
 

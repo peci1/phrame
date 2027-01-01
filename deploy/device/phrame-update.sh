@@ -7,8 +7,8 @@
 # the pinned signed revision of the config repo (this repository), verifies its
 # signature with deploy/signing/verify.sh, builds the engine from that exact
 # revision (deploy/build-engine.sh packs the engine submodule at the commit
-# this release pins), installs it into the inactive A/B slot (deploy/device/
-# setup.sh -> /opt/phrame/releases/<rev>), switches the /opt/phrame/current
+# this release pins), installs it into the inactive A/B slot (the playbook's
+# release role -> /opt/phrame/releases/<rev>), switches the /opt/phrame/current
 # symlink and restarts the service. The update commits only if the frame passes
 # a health gate (engine up, API answering, display alive) within a window;
 # otherwise the previous symlink is restored, the failed release is recorded
@@ -22,6 +22,12 @@
 # the fleet-config repo (phrame-fleet-config) carries its own signed v* tags,
 # pulled, verified with the same signing infrastructure and applied on every
 # run -- so a config-only change reaches the frames without a new app tag.
+#
+# Since ADR 0023 the playbook is the system-state manager: the OS itself is
+# converged on every cycle (--tags os, best-effort), the application install
+# and the rollback convergence run through the release role (--tags release),
+# and the fleet apply through the fleet role (--tags fleet) -- all from the
+# verified checkout. ansible-core is a hard image dependency for this reason.
 #
 # Environment:
 #   PHRAME_CONFIG_REPO      config repo to pull from (default: this fleet's,
@@ -137,7 +143,39 @@ update_fleet_config() {
         log "dry run: would apply fleet config ${target}"
         return 0
     fi
-    python3 "${REPO_DIR}/deploy/apply_fleet_config.py" --fleet-dir "${FLEET_REPO_DIR}"
+    # the fleet role runs the applier (hostname + sources) from the verified
+    # app checkout against the verified fleet checkout
+    run_playbook --tags fleet \
+        -e "phrame_repo_root=${REPO_DIR}" \
+        -e "phrame_fleet_dir=${FLEET_REPO_DIR}"
+}
+
+# --- the playbook (ADR 0023) ---------------------------------------------------
+# One invocation path for every playbook run: the inventory and site.yml come
+# from the verified checkout, the extra arguments select the tag group and the
+# run's variables. --dry-run maps onto ansible's --check.
+run_playbook() {
+    local args=(-i "${REPO_DIR}/deploy/ansible/inventory/localhost.ini"
+        "${REPO_DIR}/deploy/ansible/site.yml")
+    if ((DRY_RUN)); then args+=(--check); fi
+    ansible-playbook "${args[@]}" "$@"
+}
+
+# OS convergence, every cycle, best-effort: the frame applies the OS state the
+# verified release declares (packages, locale, SD budget, trim, watchdog,
+# updates config) even when the application is already current. A failure is
+# logged, never fails the run -- the app channel must not depend on it.
+converge_os() {
+    if ! command -v ansible-playbook >/dev/null 2>&1; then
+        log "WARNING: ansible-playbook unavailable; OS not converged"
+        return 1
+    fi
+    run_playbook --tags os \
+        -e "phrame_repo_root=${REPO_DIR}" \
+        >>"${LOG_DIR}/os.log" 2>&1 || {
+        tail -20 "${LOG_DIR}/os.log" || true
+        return 1
+    }
 }
 
 [[ $(id -u) -eq 0 ]] || fail "must run as root (the update moves /opt/phrame)"
@@ -178,6 +216,13 @@ TARGET_COMMIT="$(git rev-parse HEAD)"
 
 ./deploy/signing/verify.sh "${REPO_DIR}" "${VERSION}" ||
     fail "signature verification failed for ${VERSION}; not applying anything"
+
+# OS convergence, every cycle, best-effort (ADR 0023): the frame applies the
+# OS state this verified release declares -- packages, locale, SD budget,
+# trim, watchdog, updates config -- whether or not the application changes.
+# A failure is logged, never fails the run.
+converge_os ||
+    log "WARNING: OS convergence failed; the run continues"
 
 # The fleet-config channel runs on *every* cycle -- including the
 # already-current, forward-only-refused and rollback paths below -- because it
@@ -237,11 +282,13 @@ bash deploy/build-engine.sh >"${STATE}/build.log" 2>&1 ||
 
 PREV="$(readlink -f "${CURRENT}" 2>/dev/null || true)"
 log "installing into a new release slot"
-bash deploy/device/setup.sh \
-    --engine-tarball deploy/device/dist/epiframe-src.tar.gz \
-    --rev "${VERSION}" >>"${STATE}/install.log" 2>&1 || {
+run_playbook --tags release \
+    -e "phrame_repo_root=${REPO_DIR}" \
+    -e "phrame_engine_tarball=${REPO_DIR}/deploy/device/dist/epiframe-src.tar.gz" \
+    -e "phrame_release_rev=${VERSION}" \
+    >>"${STATE}/install.log" 2>&1 || {
     tail -20 "${STATE}/install.log" || true
-    fail "setup.sh failed (see ${STATE}/install.log)"
+    fail "release install failed (see ${STATE}/install.log)"
 }
 
 WEB_PORT="$(sed -n 's/^web_port=//p' /var/lib/phrame/config/config.cfg 2>/dev/null | head -1)"
@@ -251,8 +298,8 @@ FIM_DISPLAY="$(sed -n 's/^fim_display=//p' /var/lib/phrame/config/config.cfg 2>/
 log "restarting the application services"
 # The daemons run the release's code too (their packages live under the A/B
 # slot), so they restart with it -- otherwise they would keep the previous
-# release's code until the next reboot. setup.sh already reloaded systemd;
-# the units themselves may have changed with the release.
+# release's code until the next reboot. The release role already reloaded
+# systemd; the units themselves may have changed with the release.
 systemctl restart phrame-engine.service phrame-preconvert.service
 systemctl restart phrame-input.service phrame-power.service phrame-webui.service || true
 if [[ "${FIM_DISPLAY}" == "1" ]]; then
@@ -294,6 +341,26 @@ if [[ -n "${PREV}" && -d "${PREV}" && "${PREV}" != "$(readlink -f "${CURRENT}")"
         # the units belong to the release too (they live in its slot), so
         # systemd must re-read them before the old release runs again
         systemctl daemon-reload
+        # Rollback convergence (ADR 0023): re-checkout A's tag and re-run the
+        # playbook against A's slot, so the frame lands in the state A's own
+        # signed release defines -- the symlinks, units, sudoers and OS config
+        # that B's run may have touched -- instead of merely "the old symlink".
+        # A's playbook runs from A's checkout; convergence is additive to the
+        # already-flipped state, so the worst case equals today's rollback.
+        if command -v ansible-playbook >/dev/null 2>&1; then
+            A_REV="$(sed -n 's/^version=//p' "${PREV}/${MARKER}" 2>/dev/null | head -1)"
+            if [[ -n "${A_REV}" ]] &&
+                    git rev-parse --quiet --verify "refs/tags/${A_REV}" >/dev/null; then
+                git checkout --quiet --force "refs/tags/${A_REV}"
+                git clean --quiet -fdx
+                run_playbook --tags release,os \
+                    -e "phrame_repo_root=${REPO_DIR}" \
+                    -e "phrame_release_dir=${PREV}" \
+                    -e phrame_converge_only=true \
+                    >>"${LOG_DIR}/converge.log" 2>&1 ||
+                    log "WARNING: rollback convergence failed (see ${LOG_DIR}/converge.log); staying on A"
+            fi
+        fi
     else
         # A pre-migration slot holds the engine only -- its units, helpers and
         # sudoers were copied beside the slot, not into it. Flipping to such a

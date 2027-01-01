@@ -3,3 +3,6 @@
   ansible.builtin.systemd:
     name: NetworkManager
     state: restarted
+  # the config file is written in both modes, but the running service only
+  # exists on a live frame (an offline chroot has no systemd to restart)
+  when: phrame_is_live and not phrame_image_build

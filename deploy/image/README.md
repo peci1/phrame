@@ -31,7 +31,8 @@ rootfs (ADR 0010).
    halves: `prepare.sh <mount> <hostname>`, as yourself (no `sudo` -- the
    scripts elevate internally only where root is required, which keeps the
    caller's session keyring alive for the boot half). It orchestrates:
-   - `prepare_rootfs.sh`, which chroots into the image to:
+   - `prepare_rootfs.sh`, a thin wrapper around the Ansible OS channel
+     (ADR 0023; `deploy/ansible/README.md`), which configures the image to:
      - create the unprivileged `phrame` user,
      - install the base packages (ImageMagick, fbi, python3, ...),
      - enable the hardware watchdog overlay + systemd runtime watchdog,

@@ -1,0 +1,27 @@
+---
+# fleet: hostname + centrally managed sources, via deploy/apply_fleet_config.py
+# from the verified fleet-config checkout (ADR 0023).
+#
+# The applier stays a Python helper: its comment-preserving INI editing and
+# union semantics are unit-tested (test/unit/test_fleet_config.py), and Jinja
+# cannot reproduce them without risk. This role only owns *when* it runs.
+#
+# The secrets invariant is untouched: the fleet repo holds no secrets, the
+# applier reads only non-secret references (hostnames, Drive folder ids, psk
+# paths), and nothing here decrypts anything.
+
+- name: The fleet step needs a fleet-config checkout
+  ansible.builtin.assert:
+    that:
+      - phrame_fleet_dir | length > 0
+    fail_msg: phrame_fleet_dir must point at the verified fleet-config checkout
+
+- name: Apply the fleet configuration (hostname + sources)
+  ansible.builtin.command:
+    cmd: >-
+      python3 {{ phrame_repo_root }}/deploy/apply_fleet_config.py
+      --fleet-dir {{ phrame_fleet_dir }}
+  register: fleet_apply
+  # the applier reports what it changed; anything else means it was converged
+  changed_when: >-
+    '->' in fleet_apply.stdout or 'config.cfg updated' in fleet_apply.stdout

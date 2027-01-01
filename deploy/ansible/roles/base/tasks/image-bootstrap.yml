@@ -1,0 +1,108 @@
+---
+# Image-build-only steps (phrame_image_build=true): the first-boot
+# application bootstrap and the first-boot provisioning, installed into the
+# offline image with file operations (no running systemd to talk to). On a
+# live frame these already exist; re-running them here would only re-add
+# what the frame has, so the whole include is guarded in main.yml.
+#
+# The application itself cannot be built inside the offline chroot (the venv
+# needs the frame's own arch + piwheels), so the image ships the bootstrap:
+# it pulls the pinned signed revision, verifies it, builds the engine and
+# installs it (deploy/device/phrame-bootstrap.sh), then disables itself.
+
+- name: Install the first-boot application bootstrap
+  block:
+    - name: Install the bootstrap script
+      ansible.builtin.copy:
+        src: "{{ (phrame_repo_root | default('')) or (playbook_dir + '/../device') }}/phrame-bootstrap.sh"
+        dest: "{{ phrame_root }}/usr/local/bin/phrame-bootstrap.sh"
+        remote_src: true
+        mode: "0755"
+
+    - name: Install the bootstrap unit
+      ansible.builtin.copy:
+        src: "{{ (phrame_repo_root | default('')) or (playbook_dir + '/../device') }}/phrame-bootstrap.service"
+        dest: "{{ phrame_root }}/etc/systemd/system/phrame-bootstrap.service"
+        remote_src: true
+        mode: "0644"
+
+    # The frame's units are gathered under phrame.target, which is the default
+    # boot target: a frame booted into multi-user.target alone (the maintenance
+    # mode) does not run the frame. Install the target and make it the default
+    # by overriding default.target (which normally points at multi-user.target).
+    - name: Install phrame.target
+      ansible.builtin.copy:
+        src: "{{ (phrame_repo_root | default('')) or (playbook_dir + '/../device') }}/phrame.target"
+        dest: "{{ phrame_root }}/etc/systemd/system/phrame.target"
+        remote_src: true
+        mode: "0644"
+
+    - name: Make phrame.target the default boot target
+      ansible.builtin.file:
+        src: /etc/systemd/system/phrame.target
+        dest: "{{ phrame_root }}/etc/systemd/system/default.target"
+        state: link
+        force: true
+
+    - name: Enable the bootstrap under phrame.target
+      ansible.builtin.file:
+        src: ../phrame-bootstrap.service
+        dest: "{{ phrame_root }}/etc/systemd/system/phrame.target.wants/phrame-bootstrap.service"
+        state: link
+        force: true
+
+- name: Install first-boot provisioning (ADR 0005)
+  # Installed in the image so a factory-fresh frame raises its setup access
+  # point on the *first* boot: the bootstrap above needs a network, and this
+  # is what provides one. It cannot wait for the application, so it cannot
+  # wait for the venv either -- the unit runs phrame-provision.sh, which uses
+  # the system python until the venv exists on a later boot.
+  vars:
+    # the checkout root: the updater's checkout when passed, else this repo
+    phrame_checkout_root: "{{ phrame_repo_root | default('') or (playbook_dir + '/../..') }}"
+  block:
+    - name: Ship the provisioning package
+      ansible.builtin.copy:
+        src: "{{ phrame_checkout_root }}/provision/"
+        dest: "{{ phrame_root }}/opt/phrame/src/provision/"
+        remote_src: true
+        mode: preserve
+
+    # A build host's bytecode cache must not end up in the image: it makes two
+    # builds of the same revision differ, and it is compiled by an interpreter
+    # the frame may not have.
+    - name: Find the bytecode caches
+      ansible.builtin.find:
+        paths: "{{ phrame_root }}/opt/phrame/src/provision"
+        patterns: "__pycache__"
+        file_type: directory
+      register: pycache_dirs
+
+    - name: Remove the bytecode caches
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: absent
+      loop: "{{ pycache_dirs.files }}"
+      loop_control:
+        label: "{{ item.path }}"
+
+    - name: Install the provisioning script
+      ansible.builtin.copy:
+        src: "{{ phrame_checkout_root }}/deploy/device/phrame-provision.sh"
+        dest: "{{ phrame_root }}/usr/local/bin/phrame-provision.sh"
+        remote_src: true
+        mode: "0755"
+
+    - name: Install the provisioning unit
+      ansible.builtin.copy:
+        src: "{{ phrame_checkout_root }}/provision/phrame_provision/phrame-provision.service"
+        dest: "{{ phrame_root }}/etc/systemd/system/phrame-provision.service"
+        remote_src: true
+        mode: "0644"
+
+    - name: Enable the provisioning unit under phrame.target
+      ansible.builtin.file:
+        src: ../phrame-provision.service
+        dest: "{{ phrame_root }}/etc/systemd/system/phrame.target.wants/phrame-provision.service"
+        state: link
+        force: true

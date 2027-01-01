@@ -1,0 +1,77 @@
+---
+# trim: the boot trim migrated from prepare_rootfs.sh (boot_trim). Masking
+# and disabling are file operations -- a symlink to /dev/null and removal of
+# wants/ symlinks -- so the same tasks work against an offline image and a
+# live frame; on a live frame systemd picks the changes up at the next
+# reload/boot, which is exactly how the shell recipe worked too.
+#
+# The panel-console healing (a boot-partition edit) lives in the `boot`
+# role; this role is rootfs-only.
+#
+# The scripts echo one line per unit they actually change, so the play
+# reports honest changed= on the second run (idempotency gate).
+
+- name: Mask the units a frame does not need
+  ansible.builtin.shell:
+    cmd: |
+      set -u
+      for unit in {{ phrame_trim_mask | join(' ') }}; do
+          found=
+          for d in \
+              "{{ phrame_root }}/usr/lib/systemd/system" \
+              "{{ phrame_root }}/lib/systemd/system" \
+              "{{ phrame_root }}/usr/lib/systemd/user"; do
+              if [ -e "$d/$unit" ]; then found=1; break; fi
+          done
+          [ -n "$found" ] || continue
+          mask="{{ phrame_root }}/etc/systemd/system/$unit"
+          if [ -L "$mask" ] && [ "$(readlink "$mask")" = /dev/null ]; then
+              continue  # already masked
+          fi
+          # Drop every enablement symlink for the unit first (the disable
+          # effect), then mask it.
+          find "{{ phrame_root }}/etc/systemd/system" -name "$unit" -type l -delete \
+              2>/dev/null || true
+          ln -sfn /dev/null "$mask"
+          echo "masked $unit"
+      done
+  args:
+    executable: /bin/bash
+  register: trim_mask_result
+  changed_when: "'masked ' in trim_mask_result.stdout"
+
+- name: Mask the generator-owned units (outrank /run copies)
+  ansible.builtin.shell:
+    cmd: |
+      set -u
+      for unit in {{ phrame_trim_mask_generated | join(' ') }}; do
+          mask="{{ phrame_root }}/etc/systemd/system/$unit"
+          if [ -L "$mask" ] && [ "$(readlink "$mask")" = /dev/null ]; then
+              continue  # already masked
+          fi
+          find "{{ phrame_root }}/etc/systemd/system" -name "$unit" -type l -delete \
+              2>/dev/null || true
+          ln -sfn /dev/null "$mask"
+          echo "masked $unit"
+      done
+  args:
+    executable: /bin/bash
+  register: trim_mask_gen_result
+  changed_when: "'masked ' in trim_mask_gen_result.stdout"
+
+- name: Disable the units that only block or idle at boot
+  ansible.builtin.shell:
+    cmd: |
+      set -u
+      for unit in {{ phrame_trim_disable | join(' ') }}; do
+          links=$(find "{{ phrame_root }}/etc/systemd/system" -name "$unit" -type l \
+              2>/dev/null || true)
+          if [ -n "$links" ]; then
+              find "{{ phrame_root }}/etc/systemd/system" -name "$unit" -type l -delete
+              echo "disabled $unit"
+          fi
+      done
+  args:
+    executable: /bin/bash
+  register: trim_disable_result
+  changed_when: "'disabled ' in trim_disable_result.stdout"

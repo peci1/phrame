@@ -2,6 +2,7 @@
 - name: reload systemd
   ansible.builtin.systemd:
     daemon_reload: true
+  when: phrame_is_live and not phrame_image_build
 
 - name: restart phrame daemons
   ansible.builtin.systemd:
@@ -11,4 +12,5 @@
     - phrame-input.service
     - phrame-power.service
     - phrame-provision.service
-  failed_when: false # a unit may not be installed yet on every frame
+  failed_when: false  # a unit may not be installed yet on every frame
+  when: phrame_is_live and not phrame_image_build

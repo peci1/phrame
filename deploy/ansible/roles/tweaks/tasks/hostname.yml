@@ -1,0 +1,27 @@
+---
+# Hostname: the device name comes from phrame_hostname (prepare_rootfs.sh
+# passes it on an image build; on a live frame it is normally a no-op --
+# the fleet role is what changes it, from the fleet config).
+
+- name: Hostname (files)
+  when: phrame_hostname | default('') | length > 0
+  block:
+    - name: Write /etc/hostname
+      ansible.builtin.copy:
+        content: "{{ phrame_hostname }}\n"
+        dest: "{{ phrame_root }}/etc/hostname"
+        mode: "0644"
+
+    # Point the 127.0.1.1 hosts entry at the new name so sudo and local
+    # resolution agree with it (the stock image says "raspberrypi").
+    - name: Rewrite the 127.0.1.1 hosts entry
+      ansible.builtin.lineinfile:
+        path: "{{ phrame_root }}/etc/hosts"
+        regexp: "^127\\.0\\.1\\.1"
+        line: "127.0.1.1\t{{ phrame_hostname }}"
+        state: present
+
+    - name: Apply the hostname on the running system
+      ansible.builtin.command: "hostnamectl set-hostname {{ phrame_hostname }}"
+      when: phrame_is_live and not phrame_image_build
+      changed_when: true

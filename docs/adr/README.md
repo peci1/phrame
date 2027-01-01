@@ -31,3 +31,4 @@ Format: short, imperative. Status is one of *Proposed*, *Accepted*,
 | [0020](0020-epiframe-vendoring-strategy.md) | How the build obtains the ePiframe source (vendored copy vs submodule vs clone) | Accepted |
 | [0021](0021-statusbar-font-console-codec.md) | Statusbar text: a Latin-2 console font and the original's charmap | Accepted |
 | [0022](0022-caption-layout-and-panel-console.md) | Caption layout (translucent stripe) and the panel console | Accepted |
+| [0023](0023-ansible-single-system-state-manager.md) | Ansible is the single system-state manager; the updater is its only invoker | Accepted |

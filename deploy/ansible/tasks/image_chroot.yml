@@ -1,0 +1,24 @@
+---
+# Bind-mount the pseudo-filesystems an offline chroot needs (apt inside the
+# image resolves DNS and spawns processes), and copy resolv.conf in so the
+# chroot can. Mirrors what prepare_rootfs.sh did before the migration.
+# The wrapper (prepare_rootfs.sh) keeps its own umount trap as a belt: a
+# failed playbook run must not leave the build host's mounts behind.
+- name: Chroot - bind-mount /dev
+  ansible.builtin.command: mount --bind /dev "{{ phrame_root }}/dev"
+
+- name: Chroot - bind-mount /dev/pts
+  ansible.builtin.command: mount --bind /dev/pts "{{ phrame_root }}/dev/pts"
+
+- name: Chroot - bind-mount /proc
+  ansible.builtin.command: mount --bind /proc "{{ phrame_root }}/proc"
+
+- name: Chroot - bind-mount /sys
+  ansible.builtin.command: mount --bind /sys "{{ phrame_root }}/sys"
+
+- name: Chroot - resolve DNS inside the image
+  ansible.builtin.copy:
+    src: /etc/resolv.conf
+    dest: "{{ phrame_root }}/etc/resolv.conf"
+    remote_src: true
+    mode: "0644"

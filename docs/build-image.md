@@ -120,7 +120,7 @@ can be posted to a family and left alone.
    instead. It also manages `config.txt`: the
    merged `boot:` section of the fleet config (the firmware watchdog overlay,
    `dtparam=i2c_arm=on` for the TPhat button board -- a Cap1166 on I2C whose
-   vendored libraries `prepare_rootfs.sh` / `setup.sh` install, see
+   vendored libraries the Ansible roles install (ADR 0023), see
    `deploy/vendor/README.md` -- and the panel/display timing) becomes a
    generated, marker-delimited block in the file's general section (before
    the first `[all]`/`[pi4]`-style section header, so the lines are not

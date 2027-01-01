@@ -1,0 +1,178 @@
+---
+# services.yml -- the final sections of setup.sh: read-only access to the
+# photo source, root ownership of the sudo side, systemd reload, the stale
+# enablement migration, enablement + start, and the default boot target.
+
+# The family's folder is owned by their user; the frame must only ever read it
+# (a read-only source is a product invariant, ADR 0016). /home/pi has to be
+# traversable for the phrame user to reach photos-orig inside it.
+- name: Read the configured photo source
+  ansible.builtin.shell:
+    cmd: sed -n 's/^local_path=//p' "{{ phrame_home }}/config/config.cfg" | head -1
+  args:
+    executable: /bin/bash
+  register: photo_src
+  changed_when: false
+
+- name: Check the photo source exists
+  ansible.builtin.stat:
+    path: "{{ photo_src.stdout | trim }}"
+  register: photo_src_stat
+  when: photo_src.stdout | trim | length > 0
+
+- name: Make the photo source readable (not writable) by the service user
+  when:
+    - photo_src.stdout | trim | length > 0
+    - photo_src_stat.stat.exists | default(false)
+    - photo_src_stat.stat.isdir | default(false)
+  ansible.builtin.shell:
+    cmd: |
+      set -eu
+      src="{{ photo_src.stdout | trim }}"
+      chmod o+x "$(dirname "$src")" 2>/dev/null || true
+      chmod -R o+rX "$src" 2>/dev/null || true
+    executable: /bin/bash
+  changed_when: false
+
+# The root side of the release stays root-owned: sudo refuses to execute a
+# command (or include a sudoers fragment) whose ownership it cannot trust, and
+# the helpers and fragments are exactly that. The code the service user runs is
+# already its own; the stable symlinks are what flip on a rollback, and they
+# belong to root either way.
+- name: Keep the sudo side root-owned
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    recurse: true
+    mode: preserve
+  loop:
+    - "{{ phrame_release_dir }}/bin"
+    - "{{ phrame_release_dir }}/units"
+    - "{{ phrame_release_dir }}/sudoers"
+
+- name: Reload systemd
+  ansible.builtin.systemd:
+    daemon_reload: true
+
+# The app units used to be WantedBy=multi-user.target / timers.target. Remove
+# any stale enable symlinks there so a maintenance boot (multi-user.target)
+# really does not start the frame; the enable calls below recreate them under
+# phrame.target. Idempotent.
+- name: Remove stale enablement symlinks (multi-user.target.wants)
+  ansible.builtin.file:
+    path: "/etc/systemd/system/multi-user.target.wants/{{ item }}.service"
+    state: absent
+  loop:
+    - phrame-engine
+    - phrame-preconvert
+    - phrame-fim
+    - phrame-input
+    - phrame-power
+    - phrame-webui
+    - phrame-provision
+    - phrame-bootstrap
+
+- name: Remove the stale update-timer enablement symlink
+  ansible.builtin.file:
+    path: /etc/systemd/system/timers.target.wants/phrame-update.timer
+    state: absent
+
+# The resident fim display is enabled only when the engine uses it
+# (fim_display=1); on the fbi display it must not fight for the framebuffer.
+- name: Read the fim_display setting
+  ansible.builtin.shell:
+    cmd: sed -n 's/^fim_display=//p' "{{ phrame_home }}/config/config.cfg" | head -1
+  args:
+    executable: /bin/bash
+  register: fim_display
+  changed_when: false
+
+- name: Enable and start the engine services
+  ansible.builtin.systemd:
+    name: "{{ item }}"
+    state: started
+    enabled: true
+  loop:
+    - phrame-engine.service
+    - phrame-preconvert.service
+  when: phrame_start | bool
+
+- name: Enable the engine services without starting them
+  ansible.builtin.systemd:
+    name: "{{ item }}"
+    enabled: true
+  loop:
+    - phrame-engine.service
+    - phrame-preconvert.service
+  when: not phrame_start | bool
+
+# The resident fim display is enabled only when the engine uses it
+# (fim_display=1); on the fbi display it must not fight for the framebuffer.
+- name: Enable and start the fim display
+  ansible.builtin.systemd:
+    name: phrame-fim.service
+    state: started
+    enabled: true
+  when: fim_display.stdout | trim == '1' and phrame_start | bool
+
+- name: Enable the fim display without starting it
+  ansible.builtin.systemd:
+    name: phrame-fim.service
+    enabled: true
+  when: fim_display.stdout | trim == '1' and not phrame_start | bool
+
+- name: Enable and start the input/power daemons
+  ansible.builtin.systemd:
+    name: "{{ item }}"
+    state: started
+    enabled: true
+  loop:
+    - phrame-input.service
+    - phrame-power.service
+    - phrame-webui.service
+  when: phrame_install_daemons | bool and phrame_start | bool
+
+- name: Enable the input/power daemons without starting them
+  ansible.builtin.systemd:
+    name: "{{ item }}"
+    enabled: true
+  loop:
+    - phrame-input.service
+    - phrame-power.service
+    - phrame-webui.service
+  when: phrame_install_daemons | bool and not phrame_start | bool
+
+# Provisioning is enabled but never started here: on first boot it runs before
+# the engine (its QR owns the panel), and on an already provisioned frame it
+# short-circuits to "network ready" and disables itself.
+- name: Enable provisioning
+  ansible.builtin.systemd:
+    name: phrame-provision.service
+    enabled: true
+
+# The update timer is enabled (not started now: its first run is 10 min after
+# boot, and an update right after an install would be a no-op anyway).
+- name: Enable the update timer
+  ansible.builtin.systemd:
+    name: phrame-update.timer
+    enabled: true
+
+# phrame.target is the default boot target: a frame booted into
+# multi-user.target alone is the maintenance mode (the OS is up, the frame is
+# not). systemctl refuses to operate on a linked unit file, and phrame.target
+# is a symlink through the A/B slot, so the default link is made directly --
+# the same thing `set-default` does, pointing at the stable path instead of a
+# fragment.
+- name: Make phrame.target the default boot target
+  ansible.builtin.shell:
+    cmd: |
+      set -eu
+      if ! systemctl set-default phrame.target 2>/dev/null; then
+          ln -sfn /etc/systemd/system/phrame.target /etc/systemd/system/default.target
+      fi
+      echo done
+    executable: /bin/bash
+  register: set_default
+  changed_when: "'done' in set_default.stdout"

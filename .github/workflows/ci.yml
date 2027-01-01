@@ -46,13 +46,15 @@ jobs:
         working-directory: deploy/ansible
         run: |
           ansible-playbook --syntax-check -i inventory/localhost.ini site.yml
+          # the tag groups are the contract the wrappers and the updater rely on
+          ansible-playbook --list-tags -i inventory/localhost.ini site.yml >/dev/null
       - name: shellcheck
         run: |
-          shellcheck deploy/ansible/pull.sh deploy/signing/verify.sh \
+          shellcheck deploy/signing/verify.sh \
             deploy/image/prepare.sh deploy/image/prepare_rootfs.sh \
             deploy/image/prepare_boot.sh deploy/device/setup.sh \
             deploy/device/phrame-update.sh deploy/device/phrame-bootstrap.sh \
             deploy/device/phrame-ap.sh deploy/device/phrame-fim.sh \
             deploy/device/phrame-provision.sh \
-            deploy/build-engine.sh deploy/device/sd-hardening.sh \
+            deploy/build-engine.sh \
             test/manual/check-import-paths.sh

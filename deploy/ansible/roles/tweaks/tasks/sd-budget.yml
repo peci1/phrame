@@ -1,0 +1,88 @@
+---
+# SD-card write budget (ADR 0018). Same steps prepare_rootfs.sh ran --
+# journald volatile, no rsyslog, zram swap instead of the on-card swapfile.
+# Plain file operations, so they apply both to a mounted image and (via
+# phrame_root=/) a live frame. Idempotent.
+
+- name: journald volatile and capped
+  block:
+    - name: Install the journald drop-in
+      ansible.builtin.copy:
+        src: "{{ (phrame_repo_root | default('')) or (playbook_dir + '/../device') }}/files/journald-volatile.conf"
+        dest: "{{ phrame_root }}/etc/systemd/journald.conf.d/50-phrame-volatile.conf"
+        remote_src: true
+        mode: "0644"
+
+    # The journal lives in /run, never on the card. A persistent journal dir
+    # left by an earlier configuration would silently resurrect it.
+    - name: Remove any persistent journal directory
+      ansible.builtin.file:
+        path: "{{ phrame_root }}/var/log/journal"
+        state: absent
+
+- name: rsyslog off (journald is the only logger)
+  # RPi OS Lite does not ship rsyslog; the removal also covers images derived
+  # from distros that do.
+  ansible.builtin.file:
+    path: "{{ phrame_root }}/etc/systemd/system/multi-user.target.wants/rsyslog.service"
+    state: absent
+
+- name: zram swap (compressed RAM, never writes to the card)
+  block:
+    - name: Install the zram helper
+      ansible.builtin.copy:
+        src: "{{ (phrame_repo_root | default('')) or (playbook_dir + '/../device') }}/files/phrame-zram.sh"
+        dest: "{{ phrame_root }}/usr/local/sbin/phrame-zram"
+        remote_src: true
+        mode: "0755"
+
+    - name: Install the zram unit
+      ansible.builtin.copy:
+        src: "{{ (phrame_repo_root | default('')) or (playbook_dir + '/../device') }}/files/phrame-zram.service"
+        dest: "{{ phrame_root }}/etc/systemd/system/phrame-zram.service"
+        remote_src: true
+        mode: "0644"
+
+    # Enable it the way the image recipe did: a wants-symlink under
+    # swap.target, which works in the offline chroot (no running systemd).
+    - name: Enable the zram unit under swap.target
+      ansible.builtin.file:
+        src: ../phrame-zram.service
+        dest: "{{ phrame_root }}/etc/systemd/system/swap.target.wants/phrame-zram.service"
+        state: link
+        force: true
+
+    # The on-card swapfile is what the budget is about: disable and remove it.
+    - name: Locate the swapfile config
+      ansible.builtin.stat:
+        path: "{{ phrame_root }}/etc/dphys-swapfile"
+      register: dphys_swapfile
+
+    - name: Disable the on-card swapfile
+      ansible.builtin.replace:
+        path: "{{ phrame_root }}/etc/dphys-swapfile"
+        regexp: "^CONF_SWAPSIZE=.*"
+        replace: "CONF_SWAPSIZE=0"
+      when: dphys_swapfile.stat.exists
+
+    # dphys-swapfile defaults to an automatic swapfile when the key is absent;
+    # make the zero explicit.
+    - name: Pin CONF_SWAPSIZE=0 when the key is absent
+      ansible.builtin.lineinfile:
+        path: "{{ phrame_root }}/etc/dphys-swapfile"
+        line: "CONF_SWAPSIZE=0"
+        state: present
+        create: false
+      when: dphys_swapfile.stat.exists
+
+    - name: Turn the on-card swap off and remove it
+      when: phrame_is_live and not phrame_image_build
+      block:
+        - name: swapoff the on-card swapfile
+          ansible.builtin.command: "swapoff {{ phrame_root }}/var/swap"
+          failed_when: false
+          changed_when: false
+        - name: Remove the on-card swapfile
+          ansible.builtin.file:
+            path: "{{ phrame_root }}/var/swap"
+            state: absent

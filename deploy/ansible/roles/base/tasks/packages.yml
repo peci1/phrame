@@ -1,0 +1,40 @@
+---
+# Base + provisioning packages. One list for both channels (group_vars):
+# the image recipe and the field convergence run install exactly the same
+# set. Python *libraries* are deliberately absent -- every phrame process
+# runs from the production venv (deploy/device/requirements.txt); the
+# exceptions are the ADR 0005 pre-venv provisioning packages.
+
+- name: Repair any interrupted dpkg state inside the image
+  ansible.builtin.command: "{{ phrame_exec_prefix }}dpkg --configure -a"
+  when: phrame_image_build
+  changed_when: false
+
+- name: Refresh the apt lists inside the image
+  ansible.builtin.command: "{{ phrame_exec_prefix }}apt-get update"
+  environment:
+    DEBIAN_FRONTEND: noninteractive
+  when: phrame_image_build
+  changed_when: false
+
+- name: Install the base packages inside the image
+  ansible.builtin.command: >-
+    {{ phrame_exec_prefix }}apt-get install -y --no-install-recommends
+    {{ (phrame_base_packages + phrame_provisioning_packages) | join(' ') }}
+  environment:
+    DEBIAN_FRONTEND: noninteractive
+  when: phrame_image_build
+  register: apt_image
+  changed_when: "'0 newly installed' not in apt_image.stdout"
+
+- name: Install the base and provisioning packages
+  ansible.builtin.apt:
+    name: "{{ phrame_base_packages + phrame_provisioning_packages }}"
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+  retries: 3
+  delay: 10
+  register: apt_result
+  until: apt_result is succeeded
+  when: not phrame_image_build

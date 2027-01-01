@@ -1,24 +1,21 @@
 ---
-# watchdog: a hung engine reboots the frame instead of showing a frozen photo.
+# watchdog: the hardware watchdog client. RuntimeWatchdogSec makes systemd
+# ping /dev/watchdog; a hung userspace (dead engine, frozen daemon) then
+# reboots the frame within the timeout. The /dev/watchdog device itself is
+# created by the firmware overlay (dtparam=watchdog=on) -- generated into
+# config.txt by prepare_boot.py from the fleet boot: section.
 #
-# Two halves: the firmware overlay exposes /dev/watchdog, and systemd pings it
-# (RuntimeWatchdogSec). Both take effect on the next reboot -- the frames
-# reboot inside the unattended-upgrades window anyway (updates role), so no
-# extra reboot is forced here.
+# Dual-mode: the config edit is a file operation (works in the chroot); the
+# running-system parts are guarded to live frames.
 
-- name: Enable the hardware watchdog in the firmware config (Bookworm layout)
+- name: Set the systemd runtime watchdog timeout
   ansible.builtin.lineinfile:
-    path: /boot/firmware/config.txt
-    regexp: "^#?\\s*dtparam=watchdog\\s*="
-    line: "dtparam=watchdog=on"
-    create: false
-  failed_when: false # pre-Bookworm images keep /boot/config.txt; see docs
-
-- name: Point systemd at the hardware watchdog
-  ansible.builtin.lineinfile:
-    path: /etc/systemd/system.conf
+    path: "{{ phrame_root }}/etc/systemd/system.conf"
     regexp: "^#?RuntimeWatchdogSec="
     line: "RuntimeWatchdogSec={{ phrame_watchdog_runtime_sec }}"
+    state: present
 
-# If a serial getty holds /dev/watchdog on a given image, stop it here; that
-# is image-specific and verified on the hardware (docs/deploy.md), not guessed.
+- name: Reload systemd so the new watchdog timeout applies
+  ansible.builtin.systemd:
+    daemon_reload: true
+  when: phrame_is_live and not phrame_image_build

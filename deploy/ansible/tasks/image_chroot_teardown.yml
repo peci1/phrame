@@ -1,0 +1,12 @@
+---
+# Unmount what the chroot pre-tasks bind-mounted, innermost first. Ignore
+# entries that are already gone (a failed run may have torn some down).
+- name: Chroot teardown - unmount the pseudo-filesystems
+  ansible.builtin.command: "umount {{ item }}"
+  loop:
+    - "{{ phrame_root }}/sys"
+    - "{{ phrame_root }}/proc"
+    - "{{ phrame_root }}/dev/pts"
+    - "{{ phrame_root }}/dev"
+  failed_when: false
+  changed_when: false

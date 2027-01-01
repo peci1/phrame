@@ -1,0 +1,12 @@
+---
+# Timezone: replace the /etc/localtime symlink. This is exactly what
+# timedatectl set-timezone does; doing it as a file operation works both in
+# the offline chroot and on a live frame (timedatectl needs a running
+# systemd, the symlink needs only a filesystem).
+
+- name: Set the timezone
+  ansible.builtin.file:
+    src: "/usr/share/zoneinfo/{{ phrame_timezone }}"
+    dest: "{{ phrame_root }}/etc/localtime"
+    state: link
+    force: true

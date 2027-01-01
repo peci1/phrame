@@ -1,0 +1,153 @@
+---
+# link.yml -- the stable paths of setup.sh: everything the units, wrappers and
+# docs name is a symlink through the A/B slot, so a rollback reverts the units,
+# helpers, plugins and daemon code together with the engine. Also the
+# configuration and sudoers sections. These tasks run in converge mode too --
+# re-asserting them is exactly what rollback convergence is for.
+
+# The stable paths become symlinks through the A/B slot. A frame installed
+# before they were has them as real directories; their content is regenerated
+# from this checkout into the release slot, so they are replaced, not merged --
+# nothing outside the repo ever lives in them.
+- name: Replace pre-symlink stable directories
+  ansible.builtin.shell:
+    cmd: |
+      set -eu
+      for stable in /opt/phrame/plugins /opt/phrame/src; do
+          if [ -d "$stable" ] && [ ! -L "$stable" ]; then rm -rf "$stable"; fi
+      done
+    executable: /bin/bash
+  changed_when: false
+
+- name: Point the stable paths through the A/B slot
+  ansible.builtin.file:
+    src: "{{ item.src }}"
+    dest: "{{ item.dest }}"
+    state: link
+    force: true
+  loop:
+    - { src: "{{ phrame_current }}/plugins", dest: /opt/phrame/plugins }
+    - { src: "{{ phrame_current }}/src", dest: /opt/phrame/src }
+
+# The TPhat button board (Cap1166) is on I2C. The i2c-dev module creates the
+# /dev/i2c-N nodes that touchphat/cap1xxx open through python3-smbus; Raspberry
+# Pi OS does not load it by itself. Load it now (so the daemon enabled at the
+# end finds the bus on this boot) and register it in modules-load.d (so every
+# boot has it). The node is root:i2c 0660 -- the `i2c` group membership is what
+# lets the service user open it.
+- name: Load the i2c-dev module now
+  # no ansible.builtin module for this; the plan pins ansible.builtin only
+  ansible.builtin.command:
+    cmd: modprobe i2c-dev
+  failed_when: false
+  changed_when: false
+
+- name: Register i2c-dev for every boot
+  ansible.builtin.copy:
+    content: |
+      # phrame: TPhat Cap1166 button board on I2C
+      i2c-dev
+    dest: /etc/modules-load.d/phrame-i2c.conf
+    mode: "0644"
+
+- name: Hand the slot tree to the service user
+  ansible.builtin.file:
+    path: "{{ phrame_release_dir }}"
+    state: directory
+    owner: "{{ phrame_user }}"
+    group: "{{ phrame_group }}"
+    recurse: true
+    mode: preserve
+
+# World-traversable + readable regardless of the ambient umask: the tree is
+# open source (no secrets here -- the Drive key lives under /var/lib/phrame at
+# 0600), and this keeps it inspectable and the venv usable by any admin.
+- name: Normalize the slot and venv permissions (a+rX)
+  ansible.builtin.shell:
+    cmd: chmod -R a+rX /opt/phrame/releases /opt/phrame/venv
+  changed_when: false
+
+# The pre-convert watcher runs as its own nice'd service (phrame-preconvert.service,
+# ADR 0019), not as a background thread of the engine: the engine reads the
+# plugin's own config.cfg, so flip in_service there (the repo ships it as 1).
+# The release copy, not the stable path: a replace would go through the symlink.
+- name: Run the preconvert watcher as its own service
+  ansible.builtin.replace:
+    path: "{{ phrame_release_dir }}/plugins/phrame_preconvert/config.cfg"
+    regexp: "^in_service=.*"
+    replace: "in_service=0"
+
+# --- configuration ------------------------------------------------------------
+# The shipped config.cfg is the fleet default (panel size, display, local
+# folder). An existing config.cfg is KEPT by default: it carries the frame's
+# Drive key path, its sources and any WebUI setting changes, and an update
+# must not silently reset them. Per-device values are pushed through the
+# fleet config (the phrame-fleet-config repo, devices/<hostname>.yml), not
+# through this file; phrame_force_config overwrites deliberately.
+- name: Check for an existing config.cfg
+  ansible.builtin.stat:
+    path: "{{ phrame_home }}/config/config.cfg"
+  register: existing_config
+
+- name: Seed the fleet-default config.cfg
+  ansible.builtin.copy:
+    src: "{{ phrame_repo_root }}/deploy/device/config.cfg"
+    dest: "{{ phrame_home }}/config/config.cfg"
+    remote_src: true
+    owner: "{{ phrame_user }}"
+    group: "{{ phrame_group }}"
+    mode: "0644"
+    force: "{{ phrame_force_config | bool }}"
+  when: not existing_config.stat.exists or phrame_force_config | bool
+
+# ADR 0018: the engine must not write a log file to the SD card. The empty
+# log_files invariant is enforced even on a *kept* config -- it is a fleet-wide
+# SD-write budget, not a per-device setting like the sources or the Drive key
+# (which the kept config protects). With no log file the engine logs to the
+# console (engine patch 0021), i.e. the journal, which lives in RAM.
+- name: Enforce the empty log_files invariant
+  ansible.builtin.replace:
+    path: "{{ phrame_home }}/config/config.cfg"
+    regexp: "^log_files[[:space:]]*=.*"
+    replace: "log_files="
+
+# --- sudoers (one file per functionality) --------------------------------------
+# One sudoers.d fragment per functionality (display, power, ap, wifi, smb) so
+# a change to one grant never touches another and each can be read on its own.
+# The fragments are staged into the release slot and linked: they belong to
+# the release they grant rights for, so a rollback reverts the grants together
+# with the code that uses them. The targets stay root-owned (sudo refuses a
+# command or include file whose ownership it cannot trust); the symlink is what
+# flips.
+- name: Create the sudoers slot directory
+  ansible.builtin.file:
+    path: "{{ phrame_release_dir }}/sudoers"
+    state: directory
+    mode: "0755"
+
+- name: Find the sudoers fragments in the checkout
+  ansible.builtin.find:
+    paths: "{{ phrame_repo_root }}/deploy/device/sudoers.d"
+    file_type: file
+    hidden: false
+  register: sudoers_fragments
+
+- name: Stage and link the sudoers fragments
+  ansible.builtin.shell:
+    cmd: |
+      set -eu
+      name="$(basename "{{ item.path }}")"
+      install -o root -g root -m 0440 "{{ item.path }}" "{{ phrame_release_dir }}/sudoers/$name"
+      ln -sfn "{{ phrame_current }}/sudoers/$name" "/etc/sudoers.d/$name"
+      visudo -c -f "/etc/sudoers.d/$name" >/dev/null
+    executable: /bin/bash
+  loop: "{{ sudoers_fragments.files }}"
+  loop_control:
+    label: "{{ item.path | basename }}"
+  changed_when: true
+
+# the pre-split monolithic fragment, if a frame still has it
+- name: Remove the pre-split monolithic sudoers fragment
+  ansible.builtin.file:
+    path: /etc/sudoers.d/phrame
+    state: absent

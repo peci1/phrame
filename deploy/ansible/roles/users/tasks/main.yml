@@ -2,31 +2,135 @@
 # users: the unprivileged service user and its state directories.
 # Everything phrame runs (engine, input, power, provisioning) runs as this
 # user. The sudo grants are NOT here: they belong to the release they serve,
-# so setup.sh stages the fragments into the A/B slot and links them (one
-# fragment per functionality); a duplicate copy here could only drift from
-# the release's.
+# so the release role stages the fragments into the A/B slot and links them
+# (one fragment per functionality); a duplicate copy here could only drift
+# from the release's.
+#
+# Dual-mode -- and the difference is not cosmetic: the group/user/file
+# modules operate on the *running* system's user database, so on a build
+# host they would create/modify the build host's users instead of the image's.
+# The image path therefore uses chroot commands (getent/groupadd/useradd/
+# usermod/install), which resolve names inside the image -- the same steps
+# the old shell recipe ran. The live path keeps the idempotent modules.
 
-- name: Create the phrame group
-  ansible.builtin.group:
-    name: "{{ phrame_group }}"
-    system: true
+- name: User setup on a live frame
+  when: not phrame_image_build
+  block:
+    - name: Create the phrame group
+      ansible.builtin.group:
+        name: "{{ phrame_group }}"
+        system: true
 
-- name: Create the phrame service user
-  ansible.builtin.user:
-    name: "{{ phrame_user }}"
-    group: "{{ phrame_group }}"
-    home: "{{ phrame_home }}"
-    system: true
-    shell: /usr/sbin/nologin
+    - name: Create the hardware access groups the daemons need
+      # RPiOS ships all of these; creating them keeps the user setup working on
+      # minimal/derived images too. The user module cannot express "join only
+      # if the group exists", so they are guaranteed first.
+      ansible.builtin.group:
+        name: "{{ item }}"
+      loop:
+        - video
+        - tty
+        - render
+        - input
+        - gpio
+        - i2c
 
-- name: Create the phrame state and cache directories
-  ansible.builtin.file:
-    path: "{{ item }}"
-    state: directory
-    owner: "{{ phrame_user }}"
-    group: "{{ phrame_group }}"
-    mode: "0750"
-  loop:
-    - "{{ phrame_home }}"
-    - "{{ phrame_home }}/log"
-    - "{{ phrame_cache_dir }}"
+    - name: Create the phrame service user
+      ansible.builtin.user:
+        name: "{{ phrame_user }}"
+        group: "{{ phrame_group }}"
+        home: "{{ phrame_home }}"
+        system: true
+        shell: /usr/sbin/nologin
+        # framebuffer + serial console + input devices + I2C (TPhat) + GPIO
+        # (power button); the same supplementary set setup.sh granted.
+        groups: video,tty,render,input,gpio,i2c
+        append: true
+
+    - name: Create the phrame state and cache directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: "{{ phrame_user }}"
+        group: "{{ phrame_group }}"
+        mode: "0750"
+      loop:
+        - "{{ phrame_home }}"
+        - "{{ phrame_home }}/log"
+        - "{{ phrame_cache_dir }}"
+        - /opt/phrame
+
+- name: User setup inside the image
+  when: phrame_image_build
+  block:
+    - name: Look up the phrame group in the image
+      ansible.builtin.command: "{{ phrame_exec_prefix }}getent group {{ phrame_group }}"
+      register: image_group_lookup
+      failed_when: false
+      changed_when: false
+
+    - name: Create the phrame group in the image
+      ansible.builtin.command: "{{ phrame_exec_prefix }}groupadd --system {{ phrame_group }}"
+      when: image_group_lookup.rc != 0
+      changed_when: true
+
+    - name: Look up the hardware groups in the image
+      ansible.builtin.command: "{{ phrame_exec_prefix }}getent group {{ item }}"
+      loop:
+        - video
+        - tty
+        - render
+        - input
+        - gpio
+        - i2c
+      register: image_hw_group_lookup
+      failed_when: false
+      changed_when: false
+
+    - name: Create the missing hardware groups in the image
+      ansible.builtin.command: "{{ phrame_exec_prefix }}groupadd {{ item.item }}"
+      loop: "{{ image_hw_group_lookup.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+      # the phrame_image_build guard: on a live frame the lookup task is
+      # skipped, and its results carry no rc
+      when: phrame_image_build and item.rc is defined and item.rc != 0
+      changed_when: true
+
+    - name: Look up the phrame user in the image
+      ansible.builtin.command: "{{ phrame_exec_prefix }}getent passwd {{ phrame_user }}"
+      register: image_user_lookup
+      failed_when: false
+      changed_when: false
+
+    - name: Create the phrame user in the image
+      ansible.builtin.command: >-
+        {{ phrame_exec_prefix }}useradd --system
+        --home {{ phrame_home }}
+        --gid {{ phrame_group }}
+        --shell /usr/sbin/nologin
+        {{ phrame_user }}
+      when: image_user_lookup.rc != 0
+      changed_when: true
+
+    # The supplementary groups: idempotent by construction (usermod -aG on an
+    # existing membership is a no-op), so they are not change-tracked.
+    - name: Add the user to the hardware groups in the image
+      ansible.builtin.command: "{{ phrame_exec_prefix }}usermod -aG {{ item }} {{ phrame_user }}"
+      loop:
+        - video
+        - tty
+        - render
+        - input
+        - gpio
+        - i2c
+      changed_when: false
+
+    # install -d creates the directory and applies owner/mode even when it
+    # already exists, so the whole block converges in one command.
+    - name: Create the phrame state and cache directories in the image
+      ansible.builtin.command: >-
+        {{ phrame_exec_prefix }}install -d
+        -o {{ phrame_user }} -g {{ phrame_group }} -m 0750
+        {{ phrame_home }} {{ phrame_home }}/log {{ phrame_cache_dir }} /opt/phrame
+      changed_when: false

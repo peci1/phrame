@@ -1,0 +1,24 @@
+---
+# Kernel console loglevel (migrated from prepare_rootfs.sh's
+# quiet_kernel_console). RPi OS prints kernel error messages to tty1 -- the
+# framebuffer console on the panel (/etc/sysctl.d/98-rpi.conf sets the
+# console loglevel to 3). Whenever the slideshow is down -- the access-point
+# switch, a restart -- fbcon reclaims the panel and those messages scroll
+# over it. A sysctl file numbered above 98-rpi.conf wins; console loglevel 1
+# prints emergencies only.
+#
+# The source file lives in the verified checkout (deploy/device/files/);
+# phrame_repo_root points at it (the updater passes its checkout; the
+# default below resolves the sibling of the ansible dir from this playbook).
+
+- name: Install the console-loglevel sysctl
+  ansible.builtin.copy:
+    src: "{{ (phrame_repo_root | default('')) or (playbook_dir + '/../device') }}/files/phrame-sysctl.conf"
+    dest: "{{ phrame_root }}/etc/sysctl.d/99-phrame.conf"
+    remote_src: true
+    mode: "0644"
+
+- name: Apply the sysctl on the running frame
+  ansible.builtin.command: "sysctl -q -p {{ phrame_root }}/etc/sysctl.d/99-phrame.conf"
+  when: phrame_is_live and not phrame_image_build
+  changed_when: false

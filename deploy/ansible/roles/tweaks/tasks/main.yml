@@ -1,0 +1,23 @@
+---
+# tweaks: the steps prepare_rootfs.sh's --tail/--live modes used to run
+# without re-provisioning -- hostname, kernel console loglevel, and the
+# SD-card write budget. (The I2C bus line is a boot-partition edit and
+# lives in the `boot` role.)
+#
+# A separate role (rather than tag-marked includes inside base) so that
+# `--tags tail` runs exactly these and `--tags os` runs them too, without
+# dragging the base role's apt/locale steps into tail mode: an include's
+# tags cannot remove it from an `os` run, only add tags to it.
+#
+# All steps are plain file operations (plus one live-only hostnamectl and
+# sysctl apply), so they work against a mounted image and a live frame
+# alike. Idempotent.
+
+- name: Hostname
+  ansible.builtin.include_tasks: hostname.yml
+
+- name: Kernel console loglevel
+  ansible.builtin.include_tasks: sysctl-console.yml
+
+- name: SD-card write budget (ADR 0018)
+  ansible.builtin.include_tasks: sd-budget.yml

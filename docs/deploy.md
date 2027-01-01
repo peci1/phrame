@@ -1,16 +1,21 @@
 # Deploying and updating frames
 
 The frames are **off most of the time** and have no keyboard, so everything is
-**pull-based** and unattended (ADR 0004). Two independent update channels, each
-doing one job:
+**pull-based** and unattended (ADR 0004, ADR 0023). There is one scheduler --
+`phrame-update.timer` -- and three signed release channels, all applied by
+`phrame-update.sh` from the verified checkout:
 
-| Channel | Mechanism | Covers |
+| Tag group | Mechanism | Covers |
 |---|---|---|
-| OS + config | `ansible-pull` on a timer | packages, units, users, network, watchdog |
-| Application + fleet config | `phrame-update.sh` on a timer | engine + plugins (A/B with rollback), hostname, centrally managed sources |
+| `os` | Ansible playbook, every update cycle (best-effort) | packages, units, users, network, watchdog, SD budget, unattended upgrades |
+| `release` | Ansible playbook (`release` role) | engine + plugins + daemons + units + sudoers, A/B with a health gate |
+| `fleet` | Ansible playbook (`fleet` role) -> `apply_fleet_config.py` | hostname, centrally managed sources |
 
-Neither channel touches the other's slot: ansible never moves the application,
-the application updater never rewrites OS config.
+The playbook is the single system-state manager (ADR 0023): the same roles
+configure a mounted image on the build host and a running frame, so an image
+and a converged frame cannot drift. There is no second timer, no second clone
+directory -- the retired `ansible-pull-phrame` units are removed by the `phrame`
+role if any frame ever had them.
 
 The application channel does **not** use the engine's own updater: that tracks
 upstream ePiframe releases, which would replace the phrame fork. Instead
@@ -20,28 +25,32 @@ builds from it and A/B-swaps it. The engine's `check_new_version` stays off so
 the upstream offer never appears in the WebUI.
 
 > **Status.** The application channel and the fleet configuration are written
-> and unit-tested on the host; the first end-to-end run (a frame pulling a new
-> signed tag, swapping and health-gating it) is the **bench-fleet verification**
-> step. The ansible-pull channel is syntax-verified; its runtime bootstrap on a
-> frame is a separate follow-up.
+> and unit-tested on the host; the Ansible migration (ADR 0023) is syntax- and
+> unit-verified; its bench-frame verification (image build, live convergence,
+> rollback convergence) is the **hardware verification** step.
 
-## Configuration management: ansible-pull
+## Configuration management: the Ansible playbook
 
-`deploy/ansible/pull.sh` is the entry point, run by
-`ansible-pull-phrame.service` + `.timer` (installed by the `phrame` role):
+`deploy/ansible/site.yml` is the single entry point; the roles
+(`deploy/ansible/roles/`): `base`, `network`, `users`, `watchdog`, `tweaks`,
+`boot`, `trim`, `updates`, `phrame`, `release`, `fleet`. They are idempotent -- a
+frame that is already correct changes nothing. See `deploy/ansible/README.md`
+for the dual-mode contract (image build vs live frame) and the tag groups.
 
-- the timer is `Persistent=true` with `RandomizedDelaySec`, so a frame that was
-  off catches up on its next boot and a fleet does not stampede GitHub;
-- pull.sh fetches the **pinned** config revision, verifies its signature with
-  `deploy/signing/verify.sh`, and only then runs `site.yml` against localhost;
-- a failed or unsigned verification exits non-zero and the timer simply retries
-  later -- an unverified config is never applied.
+Who runs it:
 
-The roles (`deploy/ansible/roles/`): `base`, `network`, `users`, `watchdog`,
-`phrame`, `updates`. They are idempotent -- a frame that is already correct
-changes nothing. See `deploy/ansible/site.yml`.
+- **at image time**: `deploy/image/prepare_rootfs.sh` (a thin wrapper) runs
+  `--tags os` with `phrame_image_build=true` against the mounted root;
+- **on the frame, every cycle**: `phrame-update.sh` runs `--tags os`
+  (best-effort, before the application check), `--tags release` for the
+  install, `--tags fleet` for the config apply -- all from the verified
+  checkout;
+- **on rollback**: after the health gate flips the symlink back, the updater
+  re-checks out A's tag and re-runs the playbook with
+  `phrame_converge_only=true` against A's slot, so the frame lands in the
+  state A's own signed release defines.
 
-### Cutting a config release
+### Cutting a release
 
 ```sh
 python3 deploy/signing/make-manifest.py --config-version v1.2.3
@@ -51,10 +60,8 @@ deploy/signing/sign-release.sh -x MANIFEST.minisig MANIFEST.json
 git add MANIFEST.json MANIFEST.minisig && git commit && git tag v1.2.3 && git push --tags
 ```
 
-The OS/config channel tracks `phrame_config_version` (group_vars) -- by
-default the product branch `main`; pin a tag there to hold a frame at one
-release. The application channel needs no bump: the newest signed `v*` tag is
-the newest release.
+The application channel needs no version bump anywhere: the newest signed
+`v*` tag is the newest release.
 
 ### Release signing: the trust anchor
 

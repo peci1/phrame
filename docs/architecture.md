@@ -30,7 +30,7 @@ graph TD
     PROV[provision AP + portal]
     BTN[input daemon]
     PWR[power + watchdog]
-    DEP[ansible-pull + release glue]
+    DEP[ansible playbook: OS + release + fleet]
   end
   GD --> SYNC
   SMB --> PSMB --> SYNC
@@ -171,7 +171,8 @@ systemd units (all committed; unprivileged except where noted):
 before the engine and self-disabling), `phrame-engine.service` (service user),
 `phrame-preconvert.service` (service user, the cache watcher),
 `phrame-input.service`, `phrame-power.service`, hardware `bcm2835-wdt`
-watchdog, `ansible-pull-phrame.service` + `.timer` (root, jittered).
+watchdog, `phrame-update.service` + `.timer` (root, jittered -- the playbook's
+only invoker, ADR 0023; the `ansible-pull-phrame` pair is retired).
 
 ## Repository layout
 
@@ -186,8 +187,9 @@ phrame/
   deploy/
     image/{prepare.sh,prepare_rootfs.sh,prepare_boot.sh,prepare_boot.py,
            partitions.txt,README.md}
-    ansible/{pull.sh,site.yml,inventory/,group_vars/,
-             roles/{base,network,users,watchdog,phrame,updates}/}
+    ansible/{site.yml,README.md,inventory/,group_vars/,tasks/,
+             roles/{base,network,users,watchdog,tweaks,boot,trim,updates,phrame,
+                    release,fleet}/}
     signing/{minisign.pub,make-manifest.py,verify.sh}
     device/                               # setup.sh, units, sudoers, helpers
     fleet/                                # per-device sources/hostname/wifi

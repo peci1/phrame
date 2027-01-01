@@ -5,16 +5,13 @@
 # so powersave is disabled fleet-wide. A Trixie image additionally picks the
 # wrong Cypress firmware (firmware-nonfree+rpt3 bug); pinning it is a
 # hardware-verified step -- see docs/deploy.md and ADR 0003.
-
-- name: Ensure NetworkManager is running and enabled
-  ansible.builtin.systemd:
-    name: NetworkManager
-    state: started
-    enabled: true
+#
+# Dual-mode: the config file is written in both modes; the running service is
+# only touched on a live frame (an offline chroot has no systemd to start).
 
 - name: Disable Wi-Fi power save
   ansible.builtin.copy:
-    dest: /etc/NetworkManager/conf.d/99-phrame-wifi-powersave.conf
+    dest: "{{ phrame_root }}/etc/NetworkManager/conf.d/99-phrame-wifi-powersave.conf"
     content: |
       [connection]
       # 2 = disable (0 default, 1 ignore, 3 enable); the Zero W drops link
@@ -22,3 +19,10 @@
       wifi.powersave = 2
     mode: "0644"
   notify: restart NetworkManager
+
+- name: Ensure NetworkManager is running and enabled
+  ansible.builtin.systemd:
+    name: NetworkManager
+    state: started
+    enabled: true
+  when: phrame_is_live and not phrame_image_build

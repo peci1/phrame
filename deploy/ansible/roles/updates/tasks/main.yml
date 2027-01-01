@@ -2,10 +2,31 @@
 # updates: unattended OS upgrades, a reboot inside the maintenance window, and
 # log rotation. The application slot is the engine updater's job (ADR 0004);
 # this role only ever touches the OS.
+#
+# Dual-mode: the site playbook runs with gather_facts disabled (a frame's
+# facts are useless on the build host and vice versa), so the distro identity
+# for the security origin is read from the *target's* /etc/os-release --
+# correct both in an image chroot and on a live frame.
+
+- name: Read the target's distro identity
+  ansible.builtin.shell:
+    cmd: |
+      id=$(sed -n 's/^ID=//p' "{{ phrame_root }}/etc/os-release" | head -1 | tr -d '"')
+      codename=$(sed -n 's/^VERSION_CODENAME=//p' \
+          "{{ phrame_root }}/etc/os-release" | head -1 | tr -d '"')
+      echo "${id:-raspbian} ${codename:-bookworm}"
+    executable: /bin/bash
+  register: os_identity
+  changed_when: false
+
+- name: Parse the distro identity
+  ansible.builtin.set_fact:
+    phrame_os_id: "{{ os_identity.stdout.split()[0] }}"
+    phrame_os_codename: "{{ os_identity.stdout.split()[1] }}"
 
 - name: Enable periodic apt maintenance
   ansible.builtin.copy:
-    dest: /etc/apt/apt.conf.d/20auto-upgrades
+    dest: "{{ phrame_root }}/etc/apt/apt.conf.d/20auto-upgrades"
     content: |
       APT::Periodic::Update-Package-Lists "1";
       APT::Periodic::Unattended-Upgrade "1";
@@ -14,11 +35,11 @@
 
 - name: Configure unattended-upgrades (security only, auto-reboot in window)
   ansible.builtin.copy:
-    dest: /etc/apt/apt.conf.d/52unattended-upgrades-phrame
+    dest: "{{ phrame_root }}/etc/apt/apt.conf.d/52unattended-upgrades-phrame"
     content: |
       Unattended-Upgrade::Allowed-Origins
       {
-          "${distro_id}:${distro_codename}-security";
+          "{{ phrame_os_id }}:{{ phrame_os_codename }}-security";
       };
       Unattended-Upgrade::Remove-Unused-Dependencies "true";
       Unattended-Upgrade::Automatic-Reboot "true";
@@ -27,7 +48,7 @@
 
 - name: Rotate the phrame logs
   ansible.builtin.copy:
-    dest: /etc/logrotate.d/phrame
+    dest: "{{ phrame_root }}/etc/logrotate.d/phrame"
     content: |
       {{ phrame_home }}/log/*.log {{ phrame_home }}/log/*.log.1 {
           weekly

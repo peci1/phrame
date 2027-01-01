@@ -5,10 +5,10 @@
 # A flashed frame has the OS but no application (the venv cannot be built in
 # an offline chroot). This unit runs once, after provisioning has brought the
 # network up: it pulls the pinned signed revision of the config repo, verifies
-# it, builds the engine from that exact revision and installs it with
-# deploy/device/setup.sh -- the same path as an update, so a fresh frame and
-# an updated frame converge on one code path. On success it disables itself;
-# on failure it stays enabled and retries on the next boot.
+# it, builds the engine from that exact revision and installs it with the
+# playbook's release role (ADR 0023) -- the same path as an update, so a fresh
+# frame and an updated frame converge on one code path. On success it disables
+# itself; on failure it stays enabled and retries on the next boot.
 #
 # An existing installation is never touched: if /opt/phrame/current exists
 # (with or without a release marker) the application is already installed and
@@ -75,7 +75,19 @@ apply_fleet_config() {
     git -C "${FLEET_REPO_DIR}" checkout --quiet --force "refs/tags/${target}"
     git -C "${FLEET_REPO_DIR}" clean --quiet -fdx
     "${REPO_DIR}/deploy/signing/verify.sh" "${FLEET_REPO_DIR}" "${target}" || return 1
-    python3 "${REPO_DIR}/deploy/apply_fleet_config.py" --fleet-dir "${FLEET_REPO_DIR}"
+    # the fleet role runs the applier (hostname + sources) from the verified
+    # app checkout against the verified fleet checkout
+    run_playbook --tags fleet \
+        -e "phrame_repo_root=${REPO_DIR}" \
+        -e "phrame_fleet_dir=${FLEET_REPO_DIR}"
+}
+
+# One invocation path for the playbook runs (see phrame-update.sh): the
+# inventory and site.yml come from the verified checkout.
+run_playbook() {
+    ansible-playbook \
+        -i "${REPO_DIR}/deploy/ansible/inventory/localhost.ini" \
+        "${REPO_DIR}/deploy/ansible/site.yml" "$@"
 }
 
 # --- already installed? --------------------------------------------------------
@@ -134,9 +146,10 @@ bash deploy/build-engine.sh >"${LOG_DIR}/build.log" 2>&1 || {
 }
 
 log "installing the application"
-bash deploy/device/setup.sh \
-    --engine-tarball deploy/device/dist/epiframe-src.tar.gz \
-    --rev "${VERSION}"
+run_playbook --tags release \
+    -e "phrame_repo_root=${REPO_DIR}" \
+    -e "phrame_engine_tarball=${REPO_DIR}/deploy/device/dist/epiframe-src.tar.gz" \
+    -e "phrame_release_rev=${VERSION}"
 
 # Fleet configuration (hostname, centrally managed sources) is its own
 # signed channel, verified and applied like the application above. Best-effort:

@@ -1,0 +1,238 @@
+---
+# install.yml -- the build half of setup.sh: directories, venv, engine
+# tarball, release marker, .pth + epiframe wrapper, and the content trees
+# (plugins, daemon packages, vendor libs) copied into the slot.
+#
+# phrame_converge_only skips the tarball/venv/pip steps (the slot is already
+# built and its venv is compatible -- pins only move forward, an established
+# invariant) but still refreshes the content trees from the (re-checked-out)
+# release's own checkout, so convergence is complete.
+
+- name: Release directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ phrame_user }}"
+    group: "{{ phrame_group }}"
+    mode: "0755"
+  loop:
+    - "{{ phrame_releases_dir }}"
+    - "{{ phrame_home }}"
+    - "{{ phrame_home }}/config"
+    - "{{ phrame_home }}/data"
+    - "{{ phrame_home }}/cache"
+    - "{{ phrame_home }}/log"
+
+- name: The Python venv
+  when: not phrame_converge_only | bool
+  block:
+    - name: Create the venv when missing
+      ansible.builtin.command:
+        cmd: python3 -m venv {{ phrame_venv }}
+        creates: "{{ phrame_venv }}/bin/python"
+
+    # piwheels: prebuilt armv6 wheels (Pillow, cryptography, ...); the
+    # canonical host (the old hostedpi mirror never answered). pip reads
+    # $VIRTUAL_ENV/pip.conf, so this applies to every pip run in this venv.
+    - name: Point pip at piwheels
+      ansible.builtin.copy:
+        content: |
+          [global]
+          extra-index-url = https://www.piwheels.org/simple
+        dest: "{{ phrame_venv }}/pip.conf"
+        mode: "0644"
+
+    - name: Upgrade pip inside the venv
+      ansible.builtin.command:
+        cmd: "{{ phrame_venv }}/bin/python -m pip install --quiet --upgrade pip"
+      changed_when: false
+
+    - name: Install the engine dependencies (piwheels)
+      ansible.builtin.command:
+        cmd: >-
+          {{ phrame_venv }}/bin/pip install --quiet
+          -r {{ phrame_repo_root }}/deploy/device/requirements.txt
+      register: venv_deps
+      changed_when: "'Successfully installed' in venv_deps.stdout"
+
+- name: Extract the engine into the slot
+  when: not phrame_converge_only | bool
+  block:
+    - name: Create the slot directory
+      ansible.builtin.file:
+        path: "{{ phrame_release_dir }}"
+        state: directory
+        mode: "0755"
+
+    - name: Extract the engine tarball (once per slot)
+      ansible.builtin.command:
+        cmd: tar -xzf {{ phrame_engine_tarball }} -C {{ phrame_release_dir }}
+        creates: "{{ phrame_release_dir }}/epiframe"
+
+- name: Point the A/B symlink at the slot
+  ansible.builtin.file:
+    src: "{{ phrame_release_dir }}"
+    dest: "{{ phrame_current }}"
+    state: link
+    force: true
+
+# Release marker: the config-release tag this slot was installed as, plus the
+# config-repo commit it was built from. phrame-update.sh compares the marker
+# against the signed repo tag to decide whether an update is due, and uses the
+# commit for its forward-only check (a release may not move the symlink to a
+# commit that is not a descendant of the installed one).
+- name: Read the checkout's full sha
+  ansible.builtin.command:
+    cmd: git -C {{ phrame_repo_root }} rev-parse HEAD
+  register: repo_head
+  failed_when: false
+  changed_when: false
+
+- name: Write the release marker
+  ansible.builtin.copy:
+    content: |
+      version={{ phrame_release_rev }}
+      commit={{ (repo_head.stdout | trim) if repo_head.rc == 0 else 'unknown' }}
+    dest: "{{ phrame_release_dir }}/PHRAME_RELEASE"
+    mode: "0644"
+
+# The engine runs from the tree: put <tree>/src on sys.path via a .pth. It
+# names the stable `current` symlink, so it follows the A/B swap. The
+# site-packages directory is resolved through the venv itself (the Python
+# version is not hardcoded).
+- name: Resolve the venv's site-packages directory
+  ansible.builtin.command:
+    cmd: >-
+      {{ phrame_venv }}/bin/python
+      -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])'
+  register: venv_site
+  changed_when: false
+
+- name: Write phrame-engine.pth into site-packages
+  ansible.builtin.copy:
+    content: "{{ phrame_current }}/epiframe/src\n"
+    dest: "{{ venv_site.stdout | trim }}/phrame-engine.pth"
+    mode: "0644"
+
+# the `epiframe` command for the unit's ExecStart (and for `epiframe status`)
+- name: Install the epiframe wrapper
+  ansible.builtin.copy:
+    content: |
+      #!/bin/sh
+      # phrame: run the ePiframe CLI from the active release tree.
+      exec "$(dirname "$0")/python" -m epiframe "$@"
+    dest: "{{ phrame_venv }}/bin/epiframe"
+    mode: "0755"
+
+# The root side of the release stays root-owned later (link.yml); the code the
+# service user runs is its own.
+- name: Hand the app tree to the service user
+  ansible.builtin.file:
+    path: "{{ phrame_app_dir }}"
+    state: directory
+    owner: "{{ phrame_user }}"
+    group: "{{ phrame_group }}"
+    recurse: true
+    mode: preserve
+
+- name: Refuse to run from inside the install tree
+  ansible.builtin.shell:
+    cmd: |
+      set -eu
+      repo_real=$(cd "{{ phrame_repo_root }}" && pwd -P)
+      slot="{{ phrame_release_dir }}/src"
+      slot_real=$(readlink -f "$slot" 2>/dev/null || printf '%s\n' "$slot")
+      if [ "$repo_real" = "$slot_real" ]; then
+          echo "refusing to run from inside the install tree ($slot_real)" >&2
+          exit 1
+      fi
+    executable: /bin/bash
+  changed_when: false
+  when: not phrame_converge_only | bool
+
+- name: Copy the plugin trees into the slot
+  ansible.builtin.shell:
+    cmd: |
+      set -eu
+      src="{{ phrame_repo_root }}/plugins/{{ item }}"
+      dst="{{ phrame_release_dir }}/plugins/{{ item }}"
+      # a plugin the checkout no longer ships is removed from the slot too
+      if [ ! -d "$src" ]; then rm -rf "$dst"; exit 0; fi
+      if [ ! -d "$dst" ] || ! diff -rq --exclude=__pycache__ "$src" "$dst" >/dev/null 2>&1; then
+          rm -rf "$dst"
+          cp -a "$src" "$dst"
+          find "$dst" -name __pycache__ -type d -exec rm -rf {} + 2>/dev/null || true
+          echo copied
+      fi
+    executable: /bin/bash
+  loop:
+    - phrame_common
+    - phrame_captions
+    - phrame_ordering
+    - phrame_preconvert
+    - phrame_smb
+  register: plugin_copy
+  changed_when: "'copied' in (plugin_copy.stdout | default(''))"
+
+- name: Copy the daemon packages into the slot
+  ansible.builtin.shell:
+    cmd: |
+      set -eu
+      src="{{ phrame_repo_root }}/{{ item }}"
+      dst="{{ phrame_release_dir }}/src/{{ item }}"
+      # a daemon tree the checkout no longer ships is removed from the slot too
+      if [ ! -d "$src" ]; then rm -rf "$dst"; exit 0; fi
+      if [ ! -d "$dst" ] || ! diff -rq --exclude=__pycache__ "$src" "$dst" >/dev/null 2>&1; then
+          rm -rf "$dst"
+          cp -a "$src" "$dst"
+          find "$dst" -name __pycache__ -type d -exec rm -rf {} + 2>/dev/null || true
+          echo copied
+      fi
+    executable: /bin/bash
+  loop:
+    - input
+    - power
+    - smb
+    - provision
+    - webui
+  register: daemon_copy
+  changed_when: "'copied' in (daemon_copy.stdout | default(''))"
+
+# The web UI is a daemon, so it lives under src/ and sees only that folder on
+# its path -- yet it reads the shared plugin library (`plugins.phrame_common`:
+# the focus, the exclusion list). A symlink puts the plugins where the daemons
+# can import them without a second copy of the code (full rationale in the
+# setup.sh history; test/manual/check-import-paths.sh checks this the way the
+# frame does it). The link sits inside the release and names the stable
+# plugins path, so it keeps working across releases and rollbacks.
+- name: Link the plugins into the daemon tree
+  ansible.builtin.file:
+    src: "{{ phrame_current }}/plugins"
+    dest: "{{ phrame_release_dir }}/src/plugins"
+    state: link
+    force: true
+
+# The TPhat hardware libraries (deploy/vendor): the input daemon's TPhat
+# backend imports `touchphat`/`cap1xxx`, which are in no apt repo. They go
+# onto the daemon's PYTHONPATH as top-level modules -- deploy/vendor/README.md.
+- name: Check for the vendor tree
+  ansible.builtin.stat:
+    path: "{{ phrame_repo_root }}/deploy/vendor"
+  register: vendor_stat
+
+- name: Copy the TPhat vendor libraries into the slot
+  when: vendor_stat.stat.exists
+  block:
+    - name: Stage the vendor tree
+      ansible.builtin.shell:
+        cmd: |
+          set -eu
+          dst="{{ phrame_release_dir }}/src"
+          rm -rf "$dst/touchphat" "$dst/cap1xxx.py"
+          cp -a "{{ phrame_repo_root }}/deploy/vendor/touchphat" "$dst/"
+          install -m 0644 "{{ phrame_repo_root }}/deploy/vendor/cap1xxx.py" "$dst/cap1xxx.py"
+          find "$dst/touchphat" -name __pycache__ -type d -exec rm -rf {} + 2>/dev/null || true
+          echo copied
+        executable: /bin/bash
+      register: vendor_copy
+      changed_when: "'copied' in vendor_copy.stdout"

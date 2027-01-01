@@ -1,0 +1,37 @@
+---
+# Keep the kernel console on tty1 -- the frame does not boot without it.
+#
+# RPiOS ships `console=tty1` in the stock cmdline and this Zero W needs it:
+# with only the serial console (`console=serial0`) the kernel stalls early in
+# boot, below systemd -- the journal stays empty, the network never comes up
+# and the panel freezes on the firmware logo. An earlier revision of the
+# recipe stripped `console=tty1` to keep the panel clean for fim; that is what
+# hung the boot (ADR 0022, amended).
+#
+# Panel cleanliness is achieved differently: getty@tty1 / console-getty are
+# masked by the trim role, so no login prompt appears, and fim draws the
+# photo over the otherwise-idle console. This step only ensures the token is
+# present, so a frame whose cmdline lost it is healed rather than left
+# hanging.
+#
+# The boot-partition guard lives in this role's main.yml (warn-and-skip when
+# config.txt is missing); the per-file loop below still tolerates either
+# cmdline layout.
+
+- name: Heal the panel console (ensure console=tty1 on the cmdline)
+  ansible.builtin.shell:
+    cmd: |
+      set -u
+      for file in \
+          "{{ phrame_root }}/boot/firmware/cmdline.txt" \
+          "{{ phrame_root }}/boot/cmdline.txt"; do
+          [ -f "$file" ] || continue
+          if ! grep -qE '(^|[[:space:]])console=tty1([[:space:]]|$)' "$file"; then
+              sed -i '1s/[[:space:]]*$/ console=tty1/' "$file"
+              echo "healed $file"
+          fi
+      done
+  args:
+    executable: /bin/bash
+  register: boot_console_result
+  changed_when: "'healed ' in boot_console_result.stdout"

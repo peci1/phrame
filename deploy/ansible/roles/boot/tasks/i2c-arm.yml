@@ -1,0 +1,28 @@
+---
+# The TPhat input board is a capacitive controller on the ARM I2C bus
+# (/dev/i2c-1); the input daemon's TPhat backend drives it over I2C. RPi OS
+# ships the bus disabled, so without this line the board is invisible.
+# Idempotent: uncomment the stock line, or append it if the config has no
+# such line at all.
+#
+# With prepare_boot.sh (via prepare.sh) the fleet config's boot: section
+# manages the same line inside the generated config.txt block; this stays
+# the fallback for image builds without a fleet boot: section and for
+# --tail/--live runs.
+#
+# The boot-partition guard lives in this role's main.yml (warn-and-skip when
+# config.txt is missing), so the tasks below assume it exists.
+
+- name: Enable the ARM I2C bus in the boot config
+  ansible.builtin.replace:
+    path: "{{ phrame_root }}/boot/firmware/config.txt"
+    regexp: "^\\s*#\\s*dtparam=i2c_arm=on\\s*$"
+    replace: "dtparam=i2c_arm=on"
+
+- name: Append the I2C line when the boot config has no such line at all
+  ansible.builtin.lineinfile:
+    path: "{{ phrame_root }}/boot/firmware/config.txt"
+    line: "dtparam=i2c_arm=on"
+    state: present
+  # only when the replace above did nothing and the line is not already active
+  when: "'dtparam=i2c_arm=on' not in lookup('file', phrame_root + '/boot/firmware/config.txt')"
