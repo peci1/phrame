@@ -551,7 +551,7 @@ class _NoEngine:
 
 
 class FakeShares(Shares):
-    """The four source changes, recorded rather than run.
+    """The source changes, recorded rather than run.
 
     What these tests are about is the route -- which fields arrive, and how a
     refusal is answered -- not the root helper behind them; that is
@@ -565,6 +565,7 @@ class FakeShares(Shares):
         self.answer: dict[str, object] = {"ok": True}
         self.configured: dict[str, object] = {
             "shares": [{"name": "attic", "mount_point": "/mnt/phrame/attic", "mounted": True}],
+            "local_folders": [],
             "drive": True,
             "drive_folders": ["1AbCdEf"],
         }
@@ -589,6 +590,12 @@ class FakeShares(Shares):
 
     def remove_drive_folder(self, folder: str) -> dict[str, object]:
         return self._record("remove_drive_folder", folder)
+
+    def add_local_folder(self, path: str, name: str = "") -> dict[str, object]:
+        return self._record("add_local_folder", (path, name))
+
+    def remove_local_folder(self, path: str) -> dict[str, object]:
+        return self._record("remove_local_folder", path)
 
 
 @dataclass
@@ -804,7 +811,7 @@ def test_the_page_wears_a_type_icon_per_source_and_no_section_captions(indexed):
     text = body.decode("utf-8")
     # the three embedded marks and their consumers
     assert "const SOURCE_ICONS" in text
-    assert "sourceIcon(sourceKind(source.name))" in text  # indexed sources
+    assert "sourceIcon(sourceKind(source))" in text  # indexed sources
     assert 'sourceIcon("samba")' in text  # share cards
     assert 'sourceIcon("drive")' in text  # folder cards
     # the captions are gone: no template token, no bundle key, no JS use
@@ -1120,6 +1127,31 @@ def test_a_drive_folder_can_be_removed_from_the_phone(indexed):
     assert indexed.shares.calls == [("remove_drive_folder", "1AbCdEf")]
 
 
+def test_a_local_folder_can_be_added_from_the_phone(indexed):
+    """A folder that already lives on the frame needs nothing installed -- the
+    route forwards the path and the optional name and lets the engine take it."""
+    status, data = post(
+        indexed.base + "/api/sources/local", {"path": "/srv/photos", "name": "Fotky"}
+    )
+    assert status == 200
+    assert data["ok"] is True
+    assert indexed.shares.calls == [("add_local_folder", ("/srv/photos", "Fotky"))]
+
+
+def test_a_local_folder_added_without_a_name_gets_the_engines_derivation(indexed):
+    """The name is optional: the engine derives a missing one from the folder's
+    own name, so the route must send an empty string, not refuse."""
+    _status, data = post(indexed.base + "/api/sources/local", {"path": "/srv/photos"})
+    assert data["ok"] is True
+    assert indexed.shares.calls == [("add_local_folder", ("/srv/photos", ""))]
+
+
+def test_a_local_folder_can_be_removed_from_the_phone(indexed):
+    _status, data = post(indexed.base + "/api/sources/local/remove", {"path": "/srv/photos"})
+    assert data["ok"] is True
+    assert indexed.shares.calls == [("remove_local_folder", "/srv/photos")]
+
+
 def test_the_tab_reports_what_is_configured(indexed):
     """FR-C/FR-D need the share to come back as a source, so the tab reads both
     halves -- the indexed events and the configured folders -- from one call."""
@@ -1213,13 +1245,45 @@ def test_a_scanned_drive_folder_is_linked_and_named(tmp_path, monkeypatch):
     ]
 
 
+def test_every_indexed_source_row_carries_its_kind(tmp_path, monkeypatch):
+    """The page's type icon reads ``kind`` instead of guessing from the name:
+    a plain local folder and an SMB share look alike by name alone. The
+    engine's own names are constants and the configured rows carry the answer --
+    a share row is a share, a folder row a folder."""
+    from webui.phrame_webui.sources import Sources
+
+    db = tmp_path / "photos.db"
+    with sqlite3.connect(db) as connection:
+        connection.executescript(INDEX_SCHEMA)
+        connection.executemany(
+            "INSERT INTO photos VALUES (?, ?, ?, 0, ?, ?)",
+            [
+                ("Local", "/photos/a.jpg", "2021-01-01T00:00:00", None, None),
+                ("attic", "/nas/b.jpg", "2021-01-02T00:00:00", None, None),
+                ("usbphotos", "/usb/c.jpg", "2021-01-03T00:00:00", None, None),
+            ],
+        )
+    monkeypatch.setenv("PHRAME_EVENT_FOCUS", str(tmp_path / "focus.json"))
+    shares = FakeShares()
+    shares.configured["shares"] = [
+        {"name": "attic", "mount_point": "/mnt/phrame/attic", "mounted": True}
+    ]
+    shares.configured["local_folders"] = [{"name": "usbphotos", "path": "/srv/usb", "exists": True}]
+    webui = WebUI(FakeSlideshow(), str(tmp_path / "photo.jpg"), None, None, Sources(db), shares)
+    kinds = {source["name"]: source["kind"] for source in webui.sources_overview()["sources"]}
+    assert kinds == {"Local": "local", "attic": "samba", "usbphotos": "local"}
+
+
 @pytest.mark.parametrize(
     ("route", "body"),
     [
         ("/api/sources/smb", {"name": 7}),  # a share field of the wrong type
         ("/api/sources/smb", {"password": 7}),
         ("/api/sources/drive", {"folder": 7}),
+        ("/api/sources/local", {"path": 7}),
+        ("/api/sources/local", {"name": 7}),
         ("/api/sources/smb/remove", {"mount_point": 7}),
+        ("/api/sources/local/remove", {"path": 7}),
         ("/api/sources/drive/remove", {"folder": 7}),
     ],
 )
@@ -1250,7 +1314,14 @@ def test_a_failure_of_the_frame_comes_back_as_500(indexed):
 
 
 @pytest.mark.parametrize(
-    "route", ["/api/sources/smb", "/api/sources/smb/remove", "/api/sources/drive"]
+    "route",
+    [
+        "/api/sources/smb",
+        "/api/sources/smb/remove",
+        "/api/sources/local",
+        "/api/sources/local/remove",
+        "/api/sources/drive",
+    ],
 )
 def test_a_ui_without_an_engine_cannot_change_the_sources(running, route):
     """The UI works with the engine unreachable -- it still serves photos -- but
@@ -1263,13 +1334,17 @@ def test_a_ui_without_an_engine_cannot_change_the_sources(running, route):
     assert data["error"]
 
 
-def test_the_page_offers_the_two_forms(indexed):
+def test_the_page_offers_the_three_forms(indexed):
     """The forms must be in the page: a route the page cannot reach is a feature
     nobody can use from a phone."""
     _status, body, _type = get(indexed.base + "/")
     text = body.decode("utf-8")
     assert "share-form" in text
+    assert "local-form" in text
     assert "drive-form" in text
     assert "Přidat sdílení" in text  # the Czech label of the share button
+    assert "Přidat složku" in text  # the Czech label of the folder button
     assert "/api/sources/smb" in text
+    assert "/api/sources/local" in text
+    assert "/api/sources/local/remove" in text
     assert "/api/sources/drive/remove" in text

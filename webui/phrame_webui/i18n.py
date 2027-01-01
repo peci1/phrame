@@ -91,7 +91,21 @@ _STRINGS: dict[str, dict[str, str]] = {
         "en": "No extra folders or shares",
     },
     "add_share": {"cs": "Přidat sdílení", "en": "Add a share"},
+    "add_local": {"cs": "Přidat složku", "en": "Add a folder"},
     "add_drive": {"cs": "Přidat složku Google Drive", "en": "Add a Google Drive folder"},
+    # the plain local folder: one that already lives on the frame (say, on a
+    # USB disk). Nothing is installed, so the form is a path and an optional
+    # name -- the engine indexes it on its next sync.
+    "local_path": {"cs": "Cesta ke složce", "en": "Folder path"},
+    "local_name": {"cs": "Název (nepovinné)", "en": "Name (optional)"},
+    "local_hint": {
+        "cs": (
+            "Složka na frame (např. z USB disku); frame ji začne indexovat při další synchronizaci."
+        ),
+        "en": (
+            "A folder on the frame (e.g. from a USB disk); the engine indexes it on its next sync."
+        ),
+    },
     # the docs snippet of the add-folder form: a folder only shows up once it is
     # shared in Drive with the frame's own service account, whose address the
     # engine reports (or not, when the frame has no readable key)
@@ -118,6 +132,15 @@ _STRINGS: dict[str, dict[str, str]] = {
         "cs": "Odebrat složku {folder}?",
         "en": "Remove the folder {folder}?",
     },
+    # a plain local folder is only dropped from the index -- its files stay
+    "confirm_remove_local": {
+        "cs": "Přestat indexovat {name}?",
+        "en": "Stop indexing {name}?",
+    },
+    # a folder on a disk that is not plugged in is not an error, just not
+    # indexable yet -- the same reason a share reports its mount state
+    "folder_present": {"cs": "přítomna", "en": "present"},
+    "folder_missing": {"cs": "nenalezena", "en": "missing"},
     # a NAS that is down is exactly what the owner wants to see here: the share
     # stays listed and the engine reports the folder as unavailable
     "share_mounted": {"cs": "připojeno", "en": "mounted"},

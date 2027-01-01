@@ -353,12 +353,13 @@ _TEMPLATE = """<!DOCTYPE html>
        (folder / NAS share / Drive) that says what it is. The configured folders
        and shares are removable from here -- a share is installed by a root
        helper on the frame, so this tab is the only place the owner can add
-       one. -->
+       one; a plain local folder (say, on a USB disk) needs no helper at all. -->
   <div id="sources-view" class="view">
     <div id="sources-list"></div>
     <div id="sources-configured"></div>
     <div id="sources-add-buttons">
       <button id="sources-add-share">__ADD_SHARE__</button>
+      <button id="sources-add-local">__ADD_LOCAL__</button>
       <button id="sources-add-drive">__ADD_DRIVE__</button>
     </div>
     <!-- The password goes in the POST body and never in a URL: a share
@@ -380,6 +381,19 @@ _TEMPLATE = """<!DOCTYPE html>
       <div class="wifi-form-buttons">
         <button id="share-save" class="src-form-save">__ADD_SHARE__</button>
         <button id="share-cancel" class="src-form-cancel">__CANCEL__</button>
+      </div>
+    </div>
+    <div id="local-form" class="src-form" style="display: none;">
+      <!-- a folder that already lives on the frame: nothing is installed, the
+           engine just indexes it on its next sync -->
+      <div class="src-hint">__LOCAL_HINT__</div>
+      <label for="local-path">__LOCAL_PATH__</label>
+      <input id="local-path" type="text" autocomplete="off" autocapitalize="off">
+      <label for="local-name">__LOCAL_NAME__</label>
+      <input id="local-name" type="text" autocomplete="off" autocapitalize="off">
+      <div class="wifi-form-buttons">
+        <button id="local-save" class="src-form-save">__ADD_LOCAL__</button>
+        <button id="local-cancel" class="src-form-cancel">__CANCEL__</button>
       </div>
     </div>
     <div id="drive-form" class="src-form" style="display: none;">
@@ -904,10 +918,13 @@ _TEMPLATE = """<!DOCTYPE html>
       return span;
     }
 
-    // The source name alone says the type: ``Drive`` is the engine's cloud
-    // source, ``Local`` the primary folder, and any other name an extra local
-    // folder -- and the only extra local folders a frame has are SMB shares.
-    function sourceKind(name) {
+    // The type of an indexed source row. The server now says which kind each
+    // row is (``kind``), because a plain local folder and an SMB share look
+    // alike by name alone; the name-based guess below is only the fallback for
+    // a payload without it (an older server, a cached page).
+    function sourceKind(source) {
+      if (source.kind) return source.kind;
+      const name = source.name;
       if (name === "Drive") return "drive";
       return name === "Local" ? "local" : "samba";
     }
@@ -928,7 +945,7 @@ _TEMPLATE = """<!DOCTYPE html>
       for (const source of sources) {
         const card = document.createElement("div");
         card.className = "src-card";
-        card.appendChild(sourceIcon(sourceKind(source.name)));
+        card.appendChild(sourceIcon(sourceKind(source)));
         const info = document.createElement("div");
         const name = document.createElement("div");
         name.className = "src-name";
@@ -1088,12 +1105,13 @@ _TEMPLATE = """<!DOCTYPE html>
     }
 
     // ---- what feeds the library ----
-    // The extra folders and shares the engine indexes, and the two forms that
-    // add another. A NAS share is installed by a root helper on the frame, so
-    // this tab is the only place the owner can bring one -- and take it back.
-    // Every change here runs on the frame (sudo, and a round trip to the NAS),
-    // so it answers with a message the owner can act on, and the lists are read
-    // back from the frame rather than guessed here.
+    // The extra folders and shares the engine indexes, and the three forms that
+    // add one. A NAS share is installed by a root helper on the frame, so this
+    // tab is the only place the owner can bring one -- and take it back; a plain
+    // local folder (say, on a USB disk) needs no helper, only a path. Every
+    // change here runs on the frame, so it answers with a message the owner can
+    // act on, and the lists are read back from the frame rather than guessed
+    // here.
     //
     // Its own name on purpose: the Wi-Fi tab has a ``renderConfigured`` too, and
     // two declarations of one name in a single script silently shadow each other
@@ -1102,12 +1120,13 @@ _TEMPLATE = """<!DOCTYPE html>
     // ``drive`` is the index's Drive entry (count and date range), handed over
     // by the server because the Drive source card itself is folded into the
     // folder rows: one Drive entry on screen, not one per layer.
-    function renderConfiguredSources(shares, folders, drive) {
+    function renderConfiguredSources(shares, localFolders, folders, drive) {
       const box = $("sources-configured");
       box.innerHTML = "";
       const list = shares || [];
+      const plainFolders = localFolders || [];
       const driveFolders = folders || [];
-      if (list.length === 0 && driveFolders.length === 0) {
+      if (list.length === 0 && plainFolders.length === 0 && driveFolders.length === 0) {
         const empty = document.createElement("div");
         empty.className = "evt-empty";
         empty.textContent = I18N.no_extra_sources;
@@ -1115,6 +1134,7 @@ _TEMPLATE = """<!DOCTYPE html>
         return;
       }
       for (const share of list) box.appendChild(shareCard(share));
+      for (const row of plainFolders) box.appendChild(localFolderCard(row));
       // several folders: a photo's recorded path is relative to its own root,
       // so the index cannot tell which folder a photo came from -- the source's
       // totals travel on a plain line of their own, not on a caption
@@ -1187,6 +1207,35 @@ _TEMPLATE = """<!DOCTYPE html>
         removeButton(
           () => removeShare(share),
           I18N.confirm_remove_share.replace("{name}", share.name)
+        )
+      );
+      return card;
+    }
+
+    // A plain local folder -- one that already lives on the frame, indexed on
+    // its own merits. Nothing was installed, so nothing is uninstalled: the
+    // trash bin only stops the indexing (the files stay where they are).
+    function localFolderCard(row) {
+      const card = document.createElement("div");
+      card.className = "src-card";
+      card.appendChild(sourceIcon("local"));
+      const info = document.createElement("div");
+      const name = document.createElement("div");
+      name.className = "src-name";
+      name.textContent = row.name;
+      const detail = document.createElement("div");
+      detail.className = "src-detail";
+      // a folder on a disk that is not plugged in is what the owner wants to
+      // see here: the entry stays listed and says the folder is missing
+      detail.textContent =
+        row.path + " · " + (row.exists ? I18N.folder_present : I18N.folder_missing);
+      info.appendChild(name);
+      info.appendChild(detail);
+      card.appendChild(info);
+      card.appendChild(
+        removeButton(
+          () => removeLocalFolder(row),
+          I18N.confirm_remove_local.replace("{name}", row.name)
         )
       );
       return card;
@@ -1272,6 +1321,11 @@ _TEMPLATE = """<!DOCTYPE html>
       await reportChange(r, I18N.share_removed.replace("{name}", share.name));
     }
 
+    async function removeLocalFolder(row) {
+      const r = await post("/api/sources/local/remove", { path: row.path });
+      await reportChange(r, I18N.folder_removed.replace("{folder}", row.name));
+    }
+
     async function removeFolder(folder) {
       const r = await post("/api/sources/drive/remove", { folder: folder });
       const data = (r && r.data) || {};
@@ -1303,6 +1357,22 @@ _TEMPLATE = """<!DOCTYPE html>
       await reportChange(r, I18N.share_added.replace("{name}", data.name || name));
     }
 
+    async function addLocalFolder() {
+      setSourcesMessage(I18N.working, "wifi-msg-pending");
+      const path = $("local-path").value.trim();
+      const r = await post("/api/sources/local", {
+        path: path,
+        name: $("local-name").value.trim(),
+      });
+      const data = (r && r.data) || {};
+      if (r.ok) {
+        $("local-path").value = "";
+        $("local-name").value = "";
+        $("local-form").style.display = "none";
+      }
+      await reportChange(r, I18N.folder_added.replace("{folder}", data.name || path));
+    }
+
     async function addDriveFolder() {
       const folder = $("drive-folder").value.trim();
       const r = await post("/api/sources/drive", { folder: folder });
@@ -1316,13 +1386,16 @@ _TEMPLATE = """<!DOCTYPE html>
     // One form at a time: two open forms on a phone screen are two "add" buttons
     // and no way to tell which one a tap fills.
     function showSourceForm(id, show) {
-      $("share-form").style.display = show && id === "share-form" ? "block" : "none";
-      $("drive-form").style.display = show && id === "drive-form" ? "block" : "none";
+      for (const form of ["share-form", "local-form", "drive-form"])
+        $(form).style.display = show && id === form ? "block" : "none";
     }
 
     $("sources-add-share").addEventListener("click", () => showSourceForm("share-form", true));
     $("share-cancel").addEventListener("click", () => showSourceForm("share-form", false));
     $("share-save").addEventListener("click", () => addShare());
+    $("sources-add-local").addEventListener("click", () => showSourceForm("local-form", true));
+    $("local-cancel").addEventListener("click", () => showSourceForm("local-form", false));
+    $("local-save").addEventListener("click", () => addLocalFolder());
     $("sources-add-drive").addEventListener("click", () => showSourceForm("drive-form", true));
     $("drive-cancel").addEventListener("click", () => showSourceForm("drive-form", false));
     $("drive-save").addEventListener("click", () => addDriveFolder());
@@ -1330,6 +1403,9 @@ _TEMPLATE = """<!DOCTYPE html>
     // key, and the password is the last field of a share form
     $("share-password").addEventListener("keydown", (e) => {
       if (e.key === "Enter") addShare();
+    });
+    $("local-path").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") addLocalFolder();
     });
     $("drive-folder").addEventListener("keydown", (e) => {
       if (e.key === "Enter") addDriveFolder();
@@ -1345,6 +1421,7 @@ _TEMPLATE = """<!DOCTYPE html>
         renderExcluded(data.excluded || []);
         renderConfiguredSources(
           data.shares || [],
+          data.local_folders || [],
           data.drive_folders || [],
           data.drive_source || null
         );
@@ -1440,6 +1517,9 @@ def render_page(language: str = LANGUAGE) -> str:
         "remove_source": t("remove_source", language),
         "confirm_remove_share": t("confirm_remove_share", language),
         "confirm_remove_folder": t("confirm_remove_folder", language),
+        "confirm_remove_local": t("confirm_remove_local", language),
+        "folder_present": t("folder_present", language),
+        "folder_missing": t("folder_missing", language),
         "share_mounted": t("share_mounted", language),
         "share_not_mounted": t("share_not_mounted", language),
         "working": t("working", language),
@@ -1463,7 +1543,11 @@ def render_page(language: str = LANGUAGE) -> str:
         .replace("__MODE_EVENT__", t("mode_event", language))
         .replace("__HIDDEN_EVENTS__", t("hidden_events", language))
         .replace("__ADD_SHARE__", t("add_share", language))
+        .replace("__ADD_LOCAL__", t("add_local", language))
         .replace("__ADD_DRIVE__", t("add_drive", language))
+        .replace("__LOCAL_PATH__", t("local_path", language))
+        .replace("__LOCAL_NAME__", t("local_name", language))
+        .replace("__LOCAL_HINT__", t("local_hint", language))
         .replace("__SHARE_NAME__", t("share_name", language))
         .replace("__SHARE_HOST__", t("share_host", language))
         .replace("__SHARE_SHARE__", t("share_share", language))

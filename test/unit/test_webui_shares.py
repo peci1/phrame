@@ -25,6 +25,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -97,9 +98,21 @@ SHARE = {"name": "f", "host": "h", "share": "s", "user": "u", "domain": ""}
 INSTALLED = {"ok": True, "name": "f", "label": "f", "mount_point": "/mnt/phrame/f"}
 
 
-def manager(settings: FakeSettings, helper: FakeHelper) -> Shares:
+#: A unit directory that never holds anything, so no entry reads as a share by
+#: default; the tests that care pass a real (tmp) directory with unit files in it.
+NO_UNITS = Path("/nonexistent-phrame-units")
+
+
+def manager(settings: FakeSettings, helper: FakeHelper, *, unit_dir: object = NO_UNITS) -> Shares:
     """A ``Shares`` wired to the fakes, with a fixed uid/gid for determinism."""
-    return Shares(settings, helper="/usr/local/bin/phrame-smb", runner=helper, uid=1000, gid=1000)
+    return Shares(
+        settings,
+        helper="/usr/local/bin/phrame-smb",
+        runner=helper,
+        uid=1000,
+        gid=1000,
+        unit_dir=unit_dir,
+    )
 
 
 # -- adding an SMB share ----------------------------------------------------
@@ -221,28 +234,135 @@ def test_removing_something_that_is_not_a_mount_point_is_refused():
     assert helper.calls == []
 
 
+# -- adding a plain local folder ------------------------------------------------
+
+
+def test_adding_a_local_folder_appends_its_path_to_the_engine():
+    """Nothing is installed for a folder that already lives on the frame -- it is
+    one entry of ``extra_local_paths``, and the engine indexes it on its next
+    sync like any other folder."""
+    settings = FakeSettings({"extra_local_paths": ""})
+    helper = FakeHelper()
+    manager(settings, helper).add_local_folder("/srv/photos")
+    assert settings.writes == [{"extra_local_paths": "/srv/photos"}]
+    assert helper.calls == []  # and no root helper runs for it
+
+
+def test_a_local_folder_can_carry_a_name():
+    settings = FakeSettings({"extra_local_paths": ""})
+    manager(settings, FakeHelper()).add_local_folder("/srv/photos", "Fotky")
+    assert settings.writes == [{"extra_local_paths": "/srv/photos=Fotky"}]
+
+
+def test_the_engine_is_not_touched_when_the_folder_is_already_listed():
+    """The same folder twice is one source: the engine skips a duplicate entry
+    anyway, but writing it again would restart its full scan for nothing."""
+    settings = FakeSettings({"extra_local_paths": "/srv/photos"})
+    answer = manager(settings, FakeHelper()).add_local_folder("/srv/photos/")
+    assert settings.writes == []
+    assert answer["unchanged"] is True
+
+
+@pytest.mark.parametrize(
+    "path", ["", "   ", "relative/path", "/srv/photos,x", "/srv/pho=tos", "/srv/x\ny"]
+)
+def test_a_path_that_would_break_the_list_is_refused(path):
+    """A comma is the list's delimiter, a line break ends the entry in the
+    configuration file and an ``=`` would silently split it into a path and a
+    label the owner never gave."""
+    settings = FakeSettings({"extra_local_paths": ""})
+    with pytest.raises(ShareError):
+        manager(settings, FakeHelper()).add_local_folder(path)
+    assert settings.writes == []
+
+
+@pytest.mark.parametrize("name", ["Local", "Drive"])
+def test_a_name_the_engine_reserves_is_refused(name):
+    """Two sources of one name share their scan state and remove each other's
+    photos, so the engine's own names are off limits for a label."""
+    settings = FakeSettings({"extra_local_paths": ""})
+    with pytest.raises(ShareError):
+        manager(settings, FakeHelper()).add_local_folder("/srv/photos", name)
+    assert settings.writes == []
+
+
+def test_removing_a_local_folder_takes_it_out_of_the_engine():
+    settings = FakeSettings({"extra_local_paths": "/srv/a,/srv/b=b"})
+    answer = manager(settings, FakeHelper()).remove_local_folder("/srv/a")
+    assert settings.writes == [{"extra_local_paths": "/srv/b=b"}]
+    assert answer["ok"] is True
+
+
+def test_removing_the_last_local_folder_leaves_an_empty_list():
+    """Unlike ``drive_folders`` (a required entry the engine refuses empty),
+    ``extra_local_paths`` is optional, so an emptied list is a valid write and
+    needs no companion switch."""
+    settings = FakeSettings({"extra_local_paths": "/srv/a"})
+    manager(settings, FakeHelper()).remove_local_folder("/srv/a")
+    assert settings.writes == [{"extra_local_paths": ""}]
+
+
+def test_removing_an_unlisted_folder_changes_nothing():
+    settings = FakeSettings({"extra_local_paths": "/srv/a"})
+    answer = manager(settings, FakeHelper()).remove_local_folder("/srv/zzz")
+    assert settings.writes == []
+    assert answer["unchanged"] is True
+
+
 # -- what the Sources tab shows -----------------------------------------------
 
 
 def test_the_overview_reports_the_configured_shares_and_which_are_mounted(
-    monkeypatch: pytest.MonkeyPatch,
+    tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A NAS that is down is exactly what the owner wants to see, so ``mounted``
     is asked of the filesystem on every load rather than remembered. An entry
-    written by hand carries no label, and the folder's own name is the guess."""
+    written by hand carries no label, and the folder's own name is the guess.
+    Both entries carry the helper's ``.mount`` unit, so both read as shares."""
+    (tmp_path / "mnt-phrame-family.mount").write_text("")
+    (tmp_path / "mnt-attic.mount").write_text("")
     monkeypatch.setattr(os.path, "ismount", lambda path: path == "/mnt/phrame/family")
     settings = FakeSettings({"extra_local_paths": "/mnt/phrame/family=family,/mnt/attic"})
     helper = FakeHelper()
-    assert manager(settings, helper).overview() == {
+    assert manager(settings, helper, unit_dir=tmp_path).overview() == {
         "shares": [
             {"name": "family", "mount_point": "/mnt/phrame/family", "mounted": True},
             {"name": "attic", "mount_point": "/mnt/attic", "mounted": False},
         ],
+        "local_folders": [],
         "drive": False,
         "drive_folders": [],
         "drive_account": None,
     }
     assert helper.calls == []  # and reading the tab runs nothing as root
+
+
+def test_the_overview_splits_shares_from_plain_local_folders(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The list holds both kinds and the frame tells them apart: the share's
+    installation left a ``.mount`` unit behind (only the helper writes those), a
+    plain folder has none. A folder on a disk that is not plugged in is not an
+    error -- it reads as missing, and the tab says so."""
+    (tmp_path / "mnt-phrame-family.mount").write_text("")
+    monkeypatch.setattr(os.path, "ismount", lambda path: False)
+    monkeypatch.setattr(os.path, "isdir", lambda path: path == str(tmp_path / "usb" / "photos"))
+    usb_photos = tmp_path / "usb" / "photos"
+    settings = FakeSettings(
+        {"extra_local_paths": f"/mnt/phrame/family=family,{usb_photos},/mnt/attic"}
+    )
+    assert manager(settings, FakeHelper(), unit_dir=tmp_path).overview() == {
+        "shares": [{"name": "family", "mount_point": "/mnt/phrame/family", "mounted": False}],
+        "local_folders": [
+            {"name": "photos", "path": str(usb_photos), "exists": True},
+            # an entry written by hand carries no label; the folder's own name
+            # is the guess, the same derivation the engine makes
+            {"name": "attic", "path": "/mnt/attic", "exists": False},
+        ],
+        "drive": False,
+        "drive_folders": [],
+        "drive_account": None,
+    }
 
 
 def test_the_overview_reports_the_drive_folders_and_the_switch(
@@ -252,6 +372,7 @@ def test_the_overview_reports_the_drive_folders_and_the_switch(
     settings = FakeSettings({"drive_folders": "1AbC,1DeF", "use_drive": "1"})
     assert manager(settings, FakeHelper()).overview() == {
         "shares": [],
+        "local_folders": [],
         "drive": True,
         "drive_folders": ["1AbC", "1DeF"],
         "drive_account": None,
@@ -292,6 +413,7 @@ def test_a_restarting_engine_leaves_the_tab_usable() -> None:
     reported = manager(DownSettings(), FakeHelper()).overview()
     assert reported["error"]
     assert reported["shares"] == []
+    assert reported["local_folders"] == []
     assert reported["drive_folders"] == []
     assert reported["drive"] is False
 

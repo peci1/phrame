@@ -339,6 +339,28 @@ class WebUI:
             if drive is not None:
                 overview["sources"] = [source for source in sources if source is not drive]
         overview["drive_source"] = drive
+        # The kind of every indexed source row, for the page's type icon: the
+        # configured rows carry the answer -- a share row is a share, a plain
+        # folder row a folder -- and the two engine-owned names are constants.
+        # An indexed source the configuration does not know (a folder added by
+        # hand and later removed from here, say) reads as a share, the only
+        # other kind a frame can have.
+        kinds = {"Local": "local", DRIVE_SOURCE: "drive"}
+        for key, kind in (("shares", "samba"), ("local_folders", "local")):
+            listed = overview.get(key)
+            if isinstance(listed, list):
+                for row in listed:
+                    if isinstance(row, dict) and row.get("name"):
+                        kinds[str(row["name"])] = kind
+        # re-read: the folding above may have replaced the list already
+        shown = overview.get("sources")
+        if isinstance(shown, list):
+            overview["sources"] = [
+                {**source, "kind": kinds.get(str(source.get("name")), "samba")}
+                if isinstance(source, dict)
+                else source
+                for source in shown
+            ]
         return overview
 
     def shares_manager(self) -> Shares | None:
@@ -493,7 +515,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(200, answer)
 
     def _add_source(self, path: str, body: dict) -> None:
-        """Add an SMB share (``/api/sources/smb``) or a Drive folder.
+        """Add an SMB share (``/api/sources/smb``), a local folder
+        (``/api/sources/local``) or a Drive folder.
 
         A share's password is not part of its description: it goes to the root
         helper on stdin and is never logged, never in an argv and never stored --
@@ -503,7 +526,16 @@ class _Handler(BaseHTTPRequestHandler):
         if manager is None:
             self._json(503, {"error": "this UI has no engine to add a source to"})
             return
-        if "/smb" in path:
+        if "/local" in path:
+            # the name is optional: the engine derives a missing one from the
+            # folder's own name, and the form marks it optional
+            folder_path = body.get("path")
+            name = body.get("name", "")
+            if not isinstance(folder_path, str) or not isinstance(name, str):
+                self._json(400, {"error": "path must be a string"})
+                return
+            self._answer(lambda: manager.add_local_folder(folder_path, name), "adding the folder")
+        elif "/smb" in path:
             # ``mount_point`` is not one of ``SHARE_FIELDS``: it is optional and
             # defaults to the frame's own mount directory. It is read here
             # anyway, because the form offers it and a field this route dropped
@@ -522,7 +554,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._answer(lambda: manager.add_drive_folder(folder), "adding the folder")
 
     def _remove_source(self, path: str, body: dict) -> None:
-        """Remove an SMB share by its mount point, or a Drive folder by its id."""
+        """Remove an SMB share by its mount point, a local folder by its path,
+        or a Drive folder by its id."""
         manager = self.webui.shares_manager()
         if manager is None:
             self._json(503, {"error": "this UI has no engine to remove a source from"})
@@ -533,6 +566,12 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json(400, {"error": "mount_point must be a string"})
                 return
             self._answer(lambda: manager.remove_share(mount_point), "removing the share")
+        elif "/local" in path:
+            folder_path = body.get("path")
+            if not isinstance(folder_path, str):
+                self._json(400, {"error": "path must be a string"})
+                return
+            self._answer(lambda: manager.remove_local_folder(folder_path), "removing the folder")
         else:
             folder = body.get("folder")
             if not isinstance(folder, str):
@@ -596,9 +635,13 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json(200, {"ok": True, "kind": kind})
         elif path in ("/api/sources/hide", "/api/sources/show"):
             self._set_excluded(body, hidden=path.endswith("/hide"))
-        elif path in ("/api/sources/smb", "/api/sources/drive"):
+        elif path in ("/api/sources/smb", "/api/sources/local", "/api/sources/drive"):
             self._add_source(path, body)
-        elif path in ("/api/sources/smb/remove", "/api/sources/drive/remove"):
+        elif path in (
+            "/api/sources/smb/remove",
+            "/api/sources/local/remove",
+            "/api/sources/drive/remove",
+        ):
             self._remove_source(path, body)
         else:
             self._send(404, b"Not found", "text/plain")

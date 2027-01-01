@@ -1,7 +1,7 @@
 """Adding and removing what feeds the frame, from the phone.
 
-Two kinds of source can be added from the Sources tab, and neither is the
-engine's business -- the engine only ever reads a folder list out of its own
+Three kinds of source can be added from the Sources tab, and none of them is the
+engine's business -- the engine only ever reads folder lists out of its own
 configuration:
 
 * **an SMB/NAS share** -- mounting one needs root, so the work goes to the
@@ -9,15 +9,23 @@ configuration:
   ``phrame-wifi`` (the password on stdin, never on a command line), and the
   mount point is then appended to the engine's ``extra_local_paths`` so the
   share becomes a source of its own with its own events;
+* **a plain local folder** -- a folder already on the frame (say, on a USB
+  disk): nothing to install, only a ``path`` (or ``path=label``) entry appended
+  to the engine's ``extra_local_paths``, and removable again from here;
 * **a Google Drive folder** -- nothing to install, only a folder id or a link in
   the engine's ``drive_folders``.
 
-Both end in the same place: one entry of a configuration list. That is why this
-module never writes a configuration file. The engine owns it, renders it from its
-own template on every save and keeps a cached copy in the running process (engine
-patch 0017), so a write behind its back would be either clobbered or invisible.
-The settings REST seam the slide interval already uses is the way in: read the
-current value, change one entry, write it back.
+The first two end in the same place: one entry of ``extra_local_paths``. What
+tells them apart on the Sources tab is the frame itself -- a share's
+installation left a systemd ``.mount`` unit behind, a plain folder has no unit
+(``smb.phrame_smb.install`` is the only writer of those units).
+
+All of them end in the same place: one entry of a configuration list. That is
+why this module never writes a configuration file. The engine owns it, renders
+it from its own template on every save and keeps a cached copy in the running
+process (engine patch 0017), so a write behind its back would be either
+clobbered or invisible. The settings REST seam the slide interval already uses
+is the way in: read the current value, change one entry, write it back.
 
 The share half is two steps, and the order matters. A mount point the engine does
 not know about is a share the owner can see nowhere -- it is not in the Sources
@@ -52,9 +60,12 @@ import os
 import re
 import subprocess
 from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
 from typing import Any, Protocol
 
 from smb.phrame_smb import entries
+from smb.phrame_smb.install import UNIT_DIR
+from smb.phrame_smb.unit import unit_name_stem
 
 logger = logging.getLogger(__name__)
 
@@ -87,6 +98,11 @@ OFF = frozenset({"", "0", "off", "no", "false", "none"})
 #: What a ``STRING_LIST`` entry never contains: a comma is the delimiter, and a
 #: line break would end the entry in the configuration file.
 FOLDER_FORBIDDEN = (",", "\r", "\n")
+
+#: What a plain local folder's path never contains: the list delimiters above,
+#: plus the ``=`` that separates the path from its label -- one in the path
+#: would be read as a label and silently rename the source.
+LOCAL_FORBIDDEN = FOLDER_FORBIDDEN + ("=",)
 
 #: The fields of one share as the Sources tab sends them. The password is not
 #: among them -- it goes to the helper on stdin.
@@ -194,10 +210,15 @@ class Shares:
         runner: HelperRunner = default_helper_runner,
         uid: int | None = None,
         gid: int | None = None,
+        unit_dir: Path | None = None,
     ) -> None:
         self._settings = settings
         self._helper = helper or helper_path()
         self._run = runner
+        # where systemd keeps the units the share helper installed; the only
+        # thing that tells a configured ``extra_local_paths`` entry being a
+        # share from one being a plain folder (overridable for tests)
+        self._unit_dir = Path(unit_dir) if unit_dir is not None else UNIT_DIR
         # who owns the mounted files. The web UI runs as ``phrame``, the user the
         # engine runs as and the user that reads the photos, so a share mounted
         # for anyone else would be readable by the frame and by nobody who draws
@@ -219,13 +240,15 @@ class Shares:
         try:
             # both lists are ``STRING_LIST`` values, so both arrive as the raw
             # comma-separated text the configuration file holds
-            shares = self._share_rows(entries.parse(self._settings.setting(EXTRA_LOCAL_PATHS)))
-            folders = entries.parse(self._settings.setting(DRIVE_FOLDERS))
+            local = entries.parse(self._settings.setting(EXTRA_LOCAL_PATHS))
+            shares, folders = self._local_rows(local)
+            drive_folders = entries.parse(self._settings.setting(DRIVE_FOLDERS))
             drive = _is_on(self._settings.setting(USE_DRIVE))
         except (OSError, RuntimeError) as error:
             logger.info("cannot read the configured sources: %s", error)
             return {
                 "shares": [],
+                "local_folders": [],
                 "drive_folders": [],
                 "drive": False,
                 "drive_account": None,
@@ -233,35 +256,95 @@ class Shares:
             }
         return {
             "shares": shares,
+            "local_folders": folders,
             "drive": drive,
-            "drive_folders": folders,
+            "drive_folders": drive_folders,
             # the address folders have to be shared with (the add-folder form's
             # docs snippet); None when the frame has no readable key
             "drive_account": drive_account_email(self._settings),
         }
 
-    @staticmethod
-    def _share_rows(paths: list[str]) -> list[dict[str, object]]:
-        """One row per configured folder, for the Sources tab.
+    def _local_rows(
+        self, paths: list[str]
+    ) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
+        """The configured ``extra_local_paths`` split into shares and folders.
 
-        ``mounted`` is asked of the filesystem, not remembered: a NAS that is down
-        is exactly what the owner wants to see here, and the engine reports an
-        unreachable folder as unavailable rather than hanging on it.
+        The list holds both kinds and tells them apart by nothing but the path,
+        so the frame itself decides: a share was installed by ``phrame-smb``,
+        which left a systemd ``.mount`` unit for its mount point behind -- the
+        only writer of those units is the helper, so a unit means a share, and
+        no unit means a plain folder that happens to live on the frame.
+
+        A share row carries ``mounted``, asked of the filesystem and not
+        remembered: a NAS that is down is exactly what the owner wants to see
+        here, and the engine reports an unreachable folder as unavailable rather
+        than hanging on it. A folder row carries ``exists`` for the same reason:
+        a folder on a disk that is not plugged in is not an error, just not
+        indexable yet.
         """
-        rows = []
+        shares: list[dict[str, object]] = []
+        folders: list[dict[str, object]] = []
         for entry in paths:
             path = entries.path_of(entry)
             label = entries.label_of(entry)
-            rows.append(
-                {
-                    # the label is the name the owner gave; an entry written by
-                    # hand has none, and the folder's own name is the best guess
-                    "name": label or os.path.basename(path) or path,
-                    "mount_point": path,
-                    "mounted": os.path.ismount(path),
-                }
-            )
-        return rows
+            # the label is the name the owner gave; an entry written by hand has
+            # none, and the folder's own name is the best guess -- the same
+            # derivation the engine makes for an unlabelled entry
+            row: dict[str, object] = {"name": label or os.path.basename(path) or path}
+            if self._is_share(path):
+                shares.append({**row, "mount_point": path, "mounted": os.path.ismount(path)})
+            else:
+                folders.append({**row, "path": path, "exists": os.path.isdir(path)})
+        return shares, folders
+
+    def _is_share(self, path: str) -> bool:
+        """Whether the entry at ``path`` is a share the helper installed.
+
+        The unit's name is the mount point the way systemd spells it (see
+        :func:`smb.phrame_smb.unit.unit_name_stem`); a stale unit of a share
+        that was removed by hand still reads as a share, which is the safe side
+        to err on -- the share's own removal route uninstalls what is there.
+        """
+        return (self._unit_dir / f"{unit_name_stem(path)}.mount").exists()
+
+    # -- plain local folders ---------------------------------------------------
+
+    def add_local_folder(self, path: str, name: str = "") -> dict[str, object]:
+        """Index one more folder that already lives on the frame.
+
+        Nothing to install -- a folder on the frame (say, on a USB disk) is a
+        plain ``path`` entry of ``extra_local_paths``, optionally labelled
+        ``path=label``; the engine picks it up on its next sync like any other
+        folder. Whether the folder exists is *not* checked: a folder that is not
+        there yet is reported unavailable by the engine and shows up once it is,
+        and the Sources tab says so (``exists``).
+        """
+        target = _clean_local_path(path)
+        label = _clean_label(name)
+        current = self._settings.setting(EXTRA_LOCAL_PATHS)
+        if target in (entries.path_of(entry) for entry in entries.parse(current)):
+            return {"ok": True, "path": target, "exists": os.path.isdir(target), "unchanged": True}
+        self._settings.set_settings({EXTRA_LOCAL_PATHS: entries.append(current, target, label)})
+        logger.info("local folder %s added%s", target, f" as {label!r}" if label else "")
+        return {"ok": True, "path": target, "exists": os.path.isdir(target)}
+
+    def remove_local_folder(self, path: str) -> dict[str, object]:
+        """Stop indexing ``path``; the files themselves are never touched.
+
+        The emptied list is fine to write: unlike ``drive_folders`` (a required
+        entry the engine refuses empty), ``extra_local_paths`` is optional
+        (``not_empty=False``), so removing the last folder needs no companion
+        switch. A share is *not* removable here -- its own route uninstalls the
+        units the helper left behind.
+        """
+        target = _clean_local_path(path)
+        current = self._settings.setting(EXTRA_LOCAL_PATHS)
+        kept = [entry for entry in entries.parse(current) if entries.path_of(entry) != target]
+        if len(kept) == len(entries.parse(current)):
+            return {"ok": True, "path": target, "folders": kept, "unchanged": True}
+        self._settings.set_settings({EXTRA_LOCAL_PATHS: entries.SEPARATOR.join(kept)})
+        logger.info("local folder %s removed from the list", target)
+        return {"ok": True, "path": target, "folders": kept}
 
     # -- NAS shares ------------------------------------------------------------
 
@@ -436,6 +519,49 @@ def _answer(result: subprocess.CompletedProcess[str]) -> dict[str, object]:
     if not isinstance(answer, dict):
         raise ShareError(f"the helper answered {text[:200]!r}")
     return {str(key): value for key, value in answer.items()}
+
+
+def _clean_local_path(path: str) -> str:
+    """An absolute folder path, checked for what would break the *list*.
+
+    The engine reads any absolute directory and reports a missing one as
+    unavailable, so existence is the frame's business, not this check's; what is
+    checked here is what would corrupt the entry or the configuration file --
+    the list delimiters and the ``=`` that would split the entry into a path and
+    a label the owner never gave.
+    """
+    text = (path or "").strip()
+    if not text:
+        raise ShareError("no folder path was given")
+    if not text.startswith("/"):
+        raise ShareError(f"the folder path has to be absolute: {text!r}")
+    for forbidden in LOCAL_FORBIDDEN:
+        if forbidden in text:
+            what = {
+                ",": "a comma",
+                "=": "an equals sign",
+            }.get(forbidden, "a line break")
+            raise ShareError(f"a folder path must not contain {what}")
+    return os.path.normpath(text)
+
+
+def _clean_label(name: str) -> str:
+    """The label a local folder is indexed under, ``\"\"`` when it carries none.
+
+    The engine derives a missing label from the folder's own name, so an empty
+    name is the common case and fine. A label the engine reserves for one of its
+    own sources is refused: two sources of one name share their scan state and
+    remove each other's photos (see :mod:`smb.phrame_smb.entries`).
+    """
+    label = (name or "").strip()
+    if not label:
+        return ""
+    if label in entries.RESERVED_LABELS:
+        raise ShareError(f"the name {label!r} is reserved by the engine")
+    for forbidden in LOCAL_FORBIDDEN:
+        if forbidden in label:
+            raise ShareError("the name must not contain a comma, an equals sign or a line break")
+    return label
 
 
 def _clean_folder(folder: str) -> str:
