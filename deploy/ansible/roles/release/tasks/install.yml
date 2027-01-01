@@ -59,10 +59,18 @@
   when: not phrame_converge_only | bool
   block:
     - name: Create the slot directory
+      # plugins/ and src/ hold the content trees copied in below (the old
+      # setup.sh's `install -d "${REL_PLUGINS}" "${REL_SRC}"`); the engine
+      # tarball ships only epiframe/, so without these the plugin/daemon
+      # copies fail on a missing parent directory.
       ansible.builtin.file:
-        path: "{{ phrame_release_dir }}"
+        path: "{{ item }}"
         state: directory
         mode: "0755"
+      loop:
+        - "{{ phrame_release_dir }}"
+        - "{{ phrame_release_dir }}/plugins"
+        - "{{ phrame_release_dir }}/src"
 
     - name: Extract the engine tarball (once per slot)
       ansible.builtin.command:

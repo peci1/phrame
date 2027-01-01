@@ -48,7 +48,7 @@ def test_the_flip_task_lives_in_services_yml_only() -> None:
 
 def test_the_flip_points_current_at_the_slot() -> None:
     text = SERVICES.read_text()
-    flip = text[text.index(FLIP_TASK):]
+    flip = text[text.index(FLIP_TASK) :]
     block = flip.split("\n\n")[0]
     assert 'src: "{{ phrame_release_dir }}"' in block
     assert 'dest: "{{ phrame_current }}"' in block
@@ -70,11 +70,11 @@ def test_the_flip_precedes_the_first_service_start() -> None:
 def test_the_updater_restores_the_previous_slot_on_install_failure() -> None:
     text = UPDATER.read_text()
     # the install failure path (the `|| { ... }` block after the playbook)
-    failure_block = text[text.index('fail "engine build failed'):]
+    failure_block = text[text.index('fail "engine build failed') :]
     assert 'ln -sfn "${PREV}" "${CURRENT}"' in failure_block, (
         "a failed install must restore the previous slot when it is complete"
     )
-    assert 'systemctl daemon-reload' in failure_block
+    assert "systemctl daemon-reload" in failure_block
     # completeness guard: only a slot that carries its units can be booted
     assert '-f "${PREV}/units/phrame-engine.service"' in failure_block
 
@@ -83,7 +83,7 @@ def test_the_updater_falls_back_to_a_maintenance_boot() -> None:
     """With no complete previous slot (fresh install) there is nothing to
     restore; the frame must still boot -- into multi-user.target, not a
     dangling target chain."""
-    failure_block = UPDATER.read_text()[UPDATER.read_text().index('fail "engine build failed'):]
+    failure_block = UPDATER.read_text()[UPDATER.read_text().index('fail "engine build failed') :]
     assert "/lib/systemd/system/multi-user.target" in failure_block
     assert "/etc/systemd/system/default.target" in failure_block
 
@@ -92,5 +92,5 @@ def test_a_failed_install_is_not_blacklisted() -> None:
     """Install failures are often transient (pip network, full disk) and the
     frame stays healthy on the old slot, so the release is retried next
     cycle -- only health-gate failures go into the failed list."""
-    failure_block = UPDATER.read_text()[UPDATER.read_text().index('fail "engine build failed'):]
+    failure_block = UPDATER.read_text()[UPDATER.read_text().index('fail "engine build failed') :]
     assert "${FAILED}" not in failure_block.split("WEB_PORT=")[0]
