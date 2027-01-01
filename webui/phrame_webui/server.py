@@ -127,6 +127,21 @@ def focus_state() -> dict[str, str] | None:
     return {"event": focus.event, "label": focus.label} if focus else None
 
 
+def _pop_indexed_source(sources: list[dict[str, object]], name: object) -> dict[str, object] | None:
+    """Remove the indexed source called ``name`` from ``sources``, in place.
+
+    A configured share or local folder is indexed under its own name too, so the
+    photo index has a row for it as well; that row is folded into the configured
+    card (its count and date range) instead of standing as a second row of its
+    own -- one row per source on screen, the same folding the Drive source gets.
+    Returns the removed row, or ``None`` when the source is not indexed (yet).
+    """
+    for i, source in enumerate(sources):
+        if isinstance(source, dict) and source.get("name") == name:
+            return sources.pop(i)
+    return None
+
+
 def app_version() -> str | None:
     """The release version the frame runs, ``None`` off a frame.
 
@@ -349,6 +364,28 @@ class WebUI:
             if drive is not None:
                 overview["sources"] = [source for source in sources if source is not drive]
         overview["drive_source"] = drive
+        # A configured share or local folder is indexed under its own name too,
+        # so the index has a row for it; that row folds into the configured card
+        # (the count and date range it shows under the name) instead of standing
+        # as a second row of its own -- one row per source on screen, the same
+        # folding the Drive source just got. The primary ``Local`` folder is not
+        # configured here, so it keeps its own row in the list.
+        indexed = overview.get("sources")
+        if isinstance(indexed, list):
+            for key in ("shares", "local_folders"):
+                cfg_rows = overview.get(key)
+                if not isinstance(cfg_rows, list):
+                    continue
+                for cfg_row in cfg_rows:
+                    if not isinstance(cfg_row, dict):
+                        continue
+                    folded = _pop_indexed_source(indexed, cfg_row.get("name"))
+                    if folded is not None:
+                        # the conversion progress travels with the row, so a
+                        # configured card shows its bar like any source row
+                        for field in ("count", "oldest", "newest", "conversion"):
+                            cfg_row[field] = folded.get(field)
+            overview["sources"] = indexed
         # The kind of every indexed source row, for the page's type icon: the
         # configured rows carry the answer -- a share row is a share, a plain
         # folder row a folder -- and the two engine-owned names are constants.

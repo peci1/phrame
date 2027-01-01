@@ -229,6 +229,179 @@ def test_a_duplicate_is_counted_once(tmp_path, monkeypatch) -> None:
     assert Sources(path).overview()["total"] == 2
 
 
+# -- conversion progress ---------------------------------------------------
+#
+# The Sources and Events tabs draw a progress bar on whatever the pre-convert
+# watcher is converting right now. The watcher writes a row to the engine's
+# ``conversion_status`` table after every photo it passes (converted or
+# failed), so the tab joins its own records onto the photos: a group whose
+# most recent record is fresh *and* still has photos pending is being worked
+# on; a stopped or finished watcher leaves the bars off.
+
+CONVERSION_SCHEMA = """
+CREATE TABLE conversion_status (
+    source TEXT NOT NULL, id TEXT NOT NULL, created TEXT NOT NULL,
+    status TEXT NOT NULL, signature TEXT NOT NULL,
+    updated TEXT NOT NULL, duration REAL, PRIMARY KEY (source, id, created)
+);
+"""
+
+
+def make_converting_index(path: Path, records, now=None) -> Path:
+    """The standard library rows plus the watcher's ``records``.
+
+    ``records`` are ``(source, id, created, status, updated)`` tuples; the
+    signature and duration are settled values -- the progress match never
+    reads them, the engine's freshness gate does.
+    """
+    from webui.phrame_webui.sources import TIME_FORMAT
+
+    now = now if now is not None else datetime.now().strftime(TIME_FORMAT)
+    with sqlite3.connect(path) as connection:
+        connection.executescript(SCHEMA + CONVERSION_SCHEMA)
+        connection.executemany(
+            "INSERT INTO photos (source, id, created, shown, event, signature)"
+            " VALUES (?, ?, ?, 0, ?, ?)",
+            ROWS,
+        )
+        connection.executemany(
+            "INSERT INTO conversion_status (source, id, created, status, signature,"
+            " updated, duration) VALUES (?, ?, ?, ?, 'sig', ?, 1.0)",
+            [(source, ident, created, status, now if updated is None else updated)
+             for source, ident, created, status, updated in records],
+        )
+    return path
+
+
+@pytest.fixture
+def converting(tmp_path):
+    """An index with the watcher half done through the library.
+
+    The Local event (Martin) is half converted with fresh records; Drive holds
+    one failed photo; Jitka and the unnamed group's local photo were never
+    touched -- except the unnamed group, whose Drive photo failed a moment
+    ago, so the group still has pending work under a fresh record.
+    """
+    path = make_converting_index(
+        tmp_path / "converting.db",
+        [
+            # Martin/a.jpg and Martin/b.jpg are half the Local source
+            ("Local", ROWS[0][1], ROWS[0][2], "converted", None),
+            ("Local", ROWS[1][1], ROWS[1][2], "converted", None),
+            # the Drive photo failed: settled, not pending
+            ("Drive", "1AbCdEf", "2019-07-08T09:00:00", "failed", None),
+        ],
+    )
+    return path
+
+
+def sources_for(path, tmp_path, monkeypatch):
+    from webui.phrame_webui.sources import Sources
+
+    monkeypatch.setenv("PHRAME_EVENT_FOCUS", str(tmp_path / "focus.json"))
+    monkeypatch.setenv("PHRAME_EXCLUDED_EVENTS", str(tmp_path / "excluded.json"))
+    return Sources(path)
+
+
+def test_a_converting_source_reports_its_progress(converting, tmp_path, monkeypatch) -> None:
+    overview = sources_for(converting, tmp_path, monkeypatch).overview()
+    local = next(s for s in overview["sources"] if s["name"] == "Local")
+    assert local["conversion"] == {"total": 4, "converted": 2, "failed": 0, "running": True}
+
+
+def test_a_source_whose_only_photo_failed_is_not_running(
+    converting, tmp_path, monkeypatch
+) -> None:
+    """A failure is settled for the bar: a group with nothing left to convert
+    shows no progress, even though its most recent record is fresh."""
+    overview = sources_for(converting, tmp_path, monkeypatch).overview()
+    drive = next(s for s in overview["sources"] if s["name"] == "Drive")
+    assert drive["conversion"] == {"total": 1, "converted": 0, "failed": 1, "running": False}
+
+
+def test_the_bar_is_off_when_the_records_are_stale(tmp_path, monkeypatch) -> None:
+    """The watcher stopped an hour ago: the progress it made stays on record
+    but nothing runs, so no bar -- the freshness window is the difference
+    between "converting now" and "half converted"."""
+    from webui.phrame_webui.sources import TIME_FORMAT
+
+    stale = (datetime.now() - timedelta(hours=1)).strftime(TIME_FORMAT)
+    path = make_converting_index(
+        tmp_path / "stale.db",
+        [
+            ("Local", ROWS[0][1], ROWS[0][2], "converted", stale),
+            ("Local", ROWS[1][1], ROWS[1][2], "converted", stale),
+        ],
+        now=stale,
+    )
+    overview = sources_for(path, tmp_path, monkeypatch).overview()
+    local = next(s for s in overview["sources"] if s["name"] == "Local")
+    assert local["conversion"]["running"] is False
+    assert local["conversion"]["converted"] == 2
+
+
+def test_the_bar_is_off_when_everything_is_converted(tmp_path, monkeypatch) -> None:
+    from webui.phrame_webui.sources import TIME_FORMAT
+
+    now = datetime.now().strftime(TIME_FORMAT)
+    path = make_converting_index(
+        tmp_path / "done.db",
+        [
+            ("Local", row[1], row[2], "converted", now)
+            for row in ROWS
+            if row[0] == "Local"
+        ],
+    )
+    overview = sources_for(path, tmp_path, monkeypatch).overview()
+    local = next(s for s in overview["sources"] if s["name"] == "Local")
+    assert local["conversion"]["running"] is False
+    assert local["conversion"]["converted"] == local["conversion"]["total"]
+
+
+def test_a_record_made_under_an_older_file_does_not_count(tmp_path, monkeypatch) -> None:
+    """The engine's own freshness rule: a record only counts for the file it
+    was made under. A photo whose ``created`` changed since the record was
+    written reads as not-yet-converted again -- the same photo the engine
+    would convert again."""
+    from webui.phrame_webui.sources import TIME_FORMAT
+
+    now = datetime.now().strftime(TIME_FORMAT)
+    path = make_converting_index(
+        tmp_path / "changed.db",
+        [
+            # the record carries an older ``created`` than the indexed photo
+            ("Local", ROWS[0][1], "2020-01-01T00:00:00", "converted", now),
+        ],
+    )
+    overview = sources_for(path, tmp_path, monkeypatch).overview()
+    local = next(s for s in overview["sources"] if s["name"] == "Local")
+    assert local["conversion"]["converted"] == 0
+
+
+def test_an_event_carries_the_progress_of_its_kept_photos(
+    converting, tmp_path, monkeypatch
+) -> None:
+    """The unnamed group spans the failed Drive photo and the untouched local
+    one: pending work under a fresh record, so its bar is on. The finished
+    Martin event is not running, and Jitka (never touched) has no fresh
+    record at all."""
+    overview = sources_for(converting, tmp_path, monkeypatch).overview()
+    events = {event["name"]: event["conversion"] for event in overview["events"]}
+    assert events[""] == {"total": 2, "converted": 0, "failed": 1, "running": True}
+    assert events["Martin"]["running"] is False
+    assert events["Jitka"]["running"] is False
+    assert events["Jitka"]["converted"] == 0
+
+
+def test_an_index_without_the_table_reports_no_progress(sources) -> None:
+    """An index predating the watcher has no ``conversion_status``: the bars
+    are a convenience and must not take the whole tab down over them."""
+    overview = sources.overview()
+    assert all(source["conversion"] is None for source in overview["sources"])
+    assert all(event["conversion"] is None for event in overview["events"])
+    assert "error" not in overview
+
+
 def test_playing_an_event_is_a_request_not_a_setting(sources, tmp_path) -> None:
     sources.play("Martin")
     assert read_focus() == EventFocus("Martin")

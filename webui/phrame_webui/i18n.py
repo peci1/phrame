@@ -74,6 +74,10 @@ _STRINGS: dict[str, dict[str, str]] = {
     # remote id without folders) -- the plugin groups them under the empty name
     "unnamed_event": {"cs": "(bez názvu)", "en": "(no name)"},
     "event_photos": {"cs": "{count} fotek", "en": "{count} photos"},
+    # the conversion progress bar on the Sources and Events tabs: the watcher
+    # converts photos ahead of the slideshow, and the bar says how far it has
+    # got through a source or an event it is converting right now
+    "converting": {"cs": "Konvertuji {done} / {total}", "en": "Converting {done} / {total}"},
     # -- hiding an event: the choice outlives a reboot, unlike the focus --
     "hide_event": {"cs": "Skrýt", "en": "Hide"},
     "show_event": {"cs": "Zobrazit", "en": "Show"},

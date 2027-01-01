@@ -318,16 +318,30 @@ def test_the_overview_reports_the_configured_shares_and_which_are_mounted(
     """A NAS that is down is exactly what the owner wants to see, so ``mounted``
     is asked of the filesystem on every load rather than remembered. An entry
     written by hand carries no label, and the folder's own name is the guess.
-    Both entries carry the helper's ``.mount`` unit, so both read as shares."""
-    (tmp_path / "mnt-phrame-family.mount").write_text("")
-    (tmp_path / "mnt-attic.mount").write_text("")
+    Both entries carry the helper's ``.mount`` unit, so both read as shares, and
+    each reports the remote share its unit mounts -- what the tab shows instead
+    of the local mount point."""
+    (tmp_path / "mnt-phrame-family.mount").write_text(
+        "[Mount]\nWhat=//nas.local/zalohy/Fotky\nWhere=/mnt/phrame/family\n"
+    )
+    (tmp_path / "mnt-attic.mount").write_text("[Mount]\nWhat=//nas.local/attic\n")
     monkeypatch.setattr(os.path, "ismount", lambda path: path == "/mnt/phrame/family")
     settings = FakeSettings({"extra_local_paths": "/mnt/phrame/family=family,/mnt/attic"})
     helper = FakeHelper()
     assert manager(settings, helper, unit_dir=tmp_path).overview() == {
         "shares": [
-            {"name": "family", "mount_point": "/mnt/phrame/family", "mounted": True},
-            {"name": "attic", "mount_point": "/mnt/attic", "mounted": False},
+            {
+                "name": "family",
+                "mount_point": "/mnt/phrame/family",
+                "mounted": True,
+                "remote": "//nas.local/zalohy/Fotky",
+            },
+            {
+                "name": "attic",
+                "mount_point": "/mnt/attic",
+                "mounted": False,
+                "remote": "//nas.local/attic",
+            },
         ],
         "local_folders": [],
         "drive": False,
@@ -337,6 +351,18 @@ def test_the_overview_reports_the_configured_shares_and_which_are_mounted(
     assert helper.calls == []  # and reading the tab runs nothing as root
 
 
+def test_a_share_unit_without_a_what_line_has_no_remote_to_show(tmp_path) -> None:
+    """The remote share is read from the unit's ``What=`` line; a unit that
+    somehow lacks it reports no remote rather than failing the whole tab (the
+    page then falls back to the mount point)."""
+    (tmp_path / "mnt-phrame-family.mount").write_text("[Mount]\nWhere=/mnt/phrame/family\n")
+    settings = FakeSettings({"extra_local_paths": "/mnt/phrame/family=family"})
+    shares = manager(settings, FakeHelper(), unit_dir=tmp_path).overview()["shares"]
+    assert shares == [
+        {"name": "family", "mount_point": "/mnt/phrame/family", "mounted": False, "remote": ""}
+    ]
+
+
 def test_the_overview_splits_shares_from_plain_local_folders(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -344,7 +370,7 @@ def test_the_overview_splits_shares_from_plain_local_folders(
     installation left a ``.mount`` unit behind (only the helper writes those), a
     plain folder has none. A folder on a disk that is not plugged in is not an
     error -- it reads as missing, and the tab says so."""
-    (tmp_path / "mnt-phrame-family.mount").write_text("")
+    (tmp_path / "mnt-phrame-family.mount").write_text("[Mount]\nWhat=//nas.local/family\n")
     monkeypatch.setattr(os.path, "ismount", lambda path: False)
     monkeypatch.setattr(os.path, "isdir", lambda path: path == str(tmp_path / "usb" / "photos"))
     usb_photos = tmp_path / "usb" / "photos"
@@ -352,7 +378,14 @@ def test_the_overview_splits_shares_from_plain_local_folders(
         {"extra_local_paths": f"/mnt/phrame/family=family,{usb_photos},/mnt/attic"}
     )
     assert manager(settings, FakeHelper(), unit_dir=tmp_path).overview() == {
-        "shares": [{"name": "family", "mount_point": "/mnt/phrame/family", "mounted": False}],
+        "shares": [
+            {
+                "name": "family",
+                "mount_point": "/mnt/phrame/family",
+                "mounted": False,
+                "remote": "//nas.local/family",
+            }
+        ],
         "local_folders": [
             {"name": "photos", "path": str(usb_photos), "exists": True},
             # an entry written by hand carries no label; the folder's own name

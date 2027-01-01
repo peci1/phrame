@@ -160,6 +160,21 @@ def _is_on(text: str) -> bool:
     return text.strip().lower() not in OFF
 
 
+def _unit_what(unit_text: str) -> str:
+    """The ``What=`` value of a ``.mount`` unit: the remote CIFS source.
+
+    The unit is the authoritative record of where a share's photos come from
+    (``//host/share``), so the Sources tab shows that instead of the local
+    mount point. ``ShareConfig`` keeps the value free of leading/trailing
+    spaces, so trimming the line is safe; a unit without a ``What=`` line (it
+    should not exist, but a hand-edited one might) reads as no remote.
+    """
+    for line in unit_text.splitlines():
+        if line.startswith("What="):
+            return line[len("What=") :].strip()
+    return ""
+
+
 def drive_account_email(settings: SourceSettings) -> str | None:
     """The service-account address photo folders have to be shared with.
 
@@ -291,21 +306,38 @@ class Shares:
             # none, and the folder's own name is the best guess -- the same
             # derivation the engine makes for an unlabelled entry
             row: dict[str, object] = {"name": label or os.path.basename(path) or path}
-            if self._is_share(path):
-                shares.append({**row, "mount_point": path, "mounted": os.path.ismount(path)})
+            unit = self._mount_unit(path)
+            if unit is not None:
+                shares.append(
+                    {
+                        **row,
+                        "mount_point": path,
+                        "mounted": os.path.ismount(path),
+                        # the remote share (the unit's ``What=``): what the tab
+                        # shows instead of the local mount point, which says
+                        # nothing about where the photos come from
+                        "remote": _unit_what(unit),
+                    }
+                )
             else:
                 folders.append({**row, "path": path, "exists": os.path.isdir(path)})
         return shares, folders
 
-    def _is_share(self, path: str) -> bool:
-        """Whether the entry at ``path`` is a share the helper installed.
+    def _mount_unit(self, path: str) -> str | None:
+        """The installed ``.mount`` unit text for ``path``, or ``None``.
 
         The unit's name is the mount point the way systemd spells it (see
         :func:`smb.phrame_smb.unit.unit_name_stem`); a stale unit of a share
         that was removed by hand still reads as a share, which is the safe side
         to err on -- the share's own removal route uninstalls what is there.
+        Only the helper writes these units, so a unit's presence is what makes a
+        configured folder a share, and its ``What=`` line is the remote CIFS
+        source :func:`_unit_what` reads.
         """
-        return (self._unit_dir / f"{unit_name_stem(path)}.mount").exists()
+        try:
+            return (self._unit_dir / f"{unit_name_stem(path)}.mount").read_text(encoding="utf-8")
+        except OSError:
+            return None
 
     # -- plain local folders ---------------------------------------------------
 

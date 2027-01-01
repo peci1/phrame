@@ -72,6 +72,15 @@
       return DATE_FORMAT.format(new Date(+m[1], +m[2] - 1, +m[3]));
     }
 
+    // The conversion bars live on the sources and events tabs: keep them
+    // moving while either is open, so the owner watches the fill climb
+    // without reloading the page. The stream does not carry the index lists
+    // (a conversion lags the slideshow by design), so a slow quiet self-poll
+    // is the refresh -- see conversionTimerStart below.
+    function conversionTabsActive(name) {
+      return name === "sources" || name === "events";
+    }
+
     // ---- tabs ----
     function showTab(name) {
       for (const tab of ["photos", "events", "sources", "wifi"]) {
@@ -80,6 +89,8 @@
       }
       if (name === "wifi") loadWifi();
       if (name === "sources" || name === "events") loadSources();
+      conversionTimerStop();
+      if (conversionTabsActive(name)) conversionTimerStart();
     }
     for (const tab of ["photos", "events", "sources", "wifi"]) {
       $("tab-" + tab).addEventListener("click", () => showTab(tab));
@@ -653,6 +664,7 @@
               .replace("{newest}", formatDate(source.newest || ""));
         }
         info.appendChild(detail);
+        appendConversionBar(info, source.conversion);
         card.appendChild(info);
         box.appendChild(card);
       }
@@ -728,6 +740,7 @@
         const count = document.createElement("span");
         count.className = "evt-count";
         count.textContent = I18N.event_photos.replace("{count}", String(event.count));
+        appendConversionBar(info, event.conversion);
         row.appendChild(info);
         row.appendChild(count);
         row.appendChild(hideToggle(event.name, isHidden));
@@ -841,8 +854,12 @@
       if (driveFolders.length > 1 && drive) {
         const totalsLine = document.createElement("div");
         totalsLine.className = "wifi-section";
-        totalsLine.textContent = driveTotals(drive);
+        totalsLine.textContent = sourceTotals(drive);
         box.appendChild(totalsLine);
+        // the per-folder conversion progress lives on the folder cards;
+        // several folders share one Drive source entry, so a converting
+        // source also bars this shared totals line
+        appendConversionBar(totalsLine, drive.conversion);
       }
       // a single folder is the whole source: its card carries the count and
       // the date range too, so nothing is left on a separate Drive row
@@ -851,8 +868,10 @@
     }
 
     // "1425 photos · 5. 5. 2018 – 28. 12. 2026" (localized, date only) -- the
-    // source card's detail line
-    function driveTotals(source) {
+    // detail line a source card shows under its name. It serves every source
+    // that carries totals: the Drive folder rows, and the share and local-folder
+    // cards whose indexed row the server folded into them.
+    function sourceTotals(source) {
       let text = I18N.source_count.replace("{count}", String(source.count));
       if (source.oldest)
         text +=
@@ -861,6 +880,51 @@
             .replace("{oldest}", formatDate(source.oldest))
             .replace("{newest}", formatDate(source.newest || ""));
       return text;
+    }
+
+    // Whether a configured row carries the indexed source folded into it (the
+    // count and date range the server hands over); drives the totals line.
+    function hasTotals(row) {
+      return row && row.count !== undefined && row.count !== null;
+    }
+
+    // The pre-convert watcher's progress on one source or event, as a bar with
+    // a count label -- shown only while the watcher is converting this group
+    // (``running``): a photo is a minute or two on a slow card, and the bar is
+    // the owner's answer to "is it doing anything?". ``conv`` is the server's
+    // per-row progress dict (total/converted/failed/running); anything else
+    // (no progress, not running) renders nothing and the row looks as before.
+    function conversionBar(conv) {
+      if (!conv || !conv.running || !conv.total) return null;
+      const done = conv.converted || 0;
+      const pct = Math.round((100 * done) / conv.total);
+      const wrap = document.createElement("div");
+      wrap.className = "conv-wrap";
+      const track = document.createElement("div");
+      track.className = "conv-track";
+      track.setAttribute("role", "progressbar");
+      track.setAttribute("aria-label", I18N.converting);
+      track.setAttribute("aria-valuemin", "0");
+      track.setAttribute("aria-valuemax", String(conv.total));
+      track.setAttribute("aria-valuenow", String(done));
+      const fill = document.createElement("div");
+      fill.className = "conv-fill";
+      fill.style.width = pct + "%";
+      track.appendChild(fill);
+      const label = document.createElement("div");
+      label.className = "conv-label";
+      label.textContent = I18N.converting
+        .replace("{done}", String(done))
+        .replace("{total}", String(conv.total));
+      wrap.appendChild(track);
+      wrap.appendChild(label);
+      return wrap;
+    }
+
+    // the bar under a card's info column, if the group is converting
+    function appendConversionBar(info, conv) {
+      const bar = conversionBar(conv);
+      if (bar) info.appendChild(bar);
     }
 
     // The docs snippet of the add-folder form: a folder only shows up once it
@@ -894,14 +958,26 @@
       name.textContent = share.name;
       const detail = document.createElement("div");
       detail.className = "src-detail";
-      // a NAS that is down is what the owner wants to see here: the share stays
-      // listed and the engine reports its folder as unavailable
+      // the remote share (//host/...) is what the owner recognises; the local
+      // mount point is an implementation detail that says nothing about where
+      // the photos come from. Fall back to it for a share whose unit could not
+      // be read. A NAS that is down is what the owner wants to see here: the
+      // share stays listed and the engine reports its folder as unavailable.
       detail.textContent =
-        share.mount_point +
+        (share.remote || share.mount_point) +
         " · " +
         (share.mounted ? I18N.share_mounted : I18N.share_not_mounted);
       info.appendChild(name);
       info.appendChild(detail);
+      // the indexed row the server folded into this card: the count and date
+      // range, so the share stands for itself in one row
+      if (hasTotals(share)) {
+        const totals = document.createElement("div");
+        totals.className = "src-detail";
+        totals.textContent = sourceTotals(share);
+        info.appendChild(totals);
+      }
+      appendConversionBar(info, share.conversion);
       card.appendChild(info);
       card.appendChild(
         removeButton(
@@ -931,6 +1007,15 @@
         row.path + " · " + (row.exists ? I18N.folder_present : I18N.folder_missing);
       info.appendChild(name);
       info.appendChild(detail);
+      // the indexed row the server folded into this card: the count and date
+      // range, so the folder stands for itself in one row
+      if (hasTotals(row)) {
+        const totals = document.createElement("div");
+        totals.className = "src-detail";
+        totals.textContent = sourceTotals(row);
+        info.appendChild(totals);
+      }
+      appendConversionBar(info, row.conversion);
       card.appendChild(info);
       card.appendChild(
         removeButton(
@@ -970,9 +1055,10 @@
       if (totals) {
         const detail = document.createElement("div");
         detail.className = "src-detail";
-        detail.textContent = driveTotals(totals);
+        detail.textContent = sourceTotals(totals);
         info.appendChild(detail);
       }
+      appendConversionBar(info, totals && totals.conversion);
       card.appendChild(info);
       card.appendChild(
         removeButton(
@@ -1127,6 +1213,18 @@
         $(form).style.display = show && id === form ? "block" : "none";
     }
 
+    // The add buttons wear the same type icon as the row each one creates --
+    // the server for the share, the folder for the local folder, the Drive
+    // mark for the Drive folder -- so a tap is told apart by its mark, and the
+    // row it opens reads the same as the row it produces.
+    for (const [id, kind] of [
+      ["sources-add-share", "samba"],
+      ["sources-add-local", "local"],
+      ["sources-add-drive", "drive"],
+    ]) {
+      $(id).prepend(sourceIcon(kind));
+    }
+
     $("sources-add-share").addEventListener("click", () => showSourceForm("share-form", true));
     $("share-cancel").addEventListener("click", () => showSourceForm("share-form", false));
     $("share-save").addEventListener("click", () => addShare());
@@ -1155,15 +1253,19 @@
     // blanking the page would hide exactly what the owner was looking at
     let sourcesLoaded = false;
 
-    async function loadSources() {
+    async function loadSources(quiet) {
       // the lists are read from the engine's index, which can take seconds
       // while it converts photos. A reload keeps the content on screen, dimmed
-      // and untappable, until the answer lands
-      for (const id of SOURCES_LIST_IDS) {
-        const box = $(id);
-        if (sourcesLoaded) box.classList.add("lists-busy");
-        else box.innerHTML = loadingBox("");
-      }
+      // and untappable, until the answer lands -- except the quiet periodic
+      // one: the progress bars are the visible part of that refresh, and
+      // dimming the lists every few seconds while a conversion runs would
+      // fight them (the refresh never blanks the content in either mode)
+      if (!quiet)
+        for (const id of SOURCES_LIST_IDS) {
+          const box = $(id);
+          if (sourcesLoaded) box.classList.add("lists-busy");
+          else box.innerHTML = loadingBox("");
+        }
       try {
         const r = await fetch("/api/sources");
         const data = await r.json();
@@ -1199,6 +1301,33 @@
         setSourcesMessage(I18N.connect_failed, "wifi-msg-err");
       } finally {
         for (const id of SOURCES_LIST_IDS) $(id).classList.remove("lists-busy");
+      }
+    }
+
+    // While a sources/events tab is open, the lists refresh on a fixed cadence
+    // (quietly: no spinner, no dimming), so the conversion bars climb as the
+    // watcher converts. 10 s: the fill moves once per converted photo anyway.
+    // The refreshes reschedule themselves *after* the load settles -- a read
+    // that takes seconds while the index is busy must not stack up into
+    // several requests at once.
+    const CONVERSION_REFRESH_MS = 10000;
+    let conversionTimer = null;
+
+    function conversionTimerStart() {
+      if (conversionTimer !== null) return;
+      const tick = async () => {
+        await loadSources(true);
+        // the tab may have been closed while the load was in flight
+        if (conversionTimer !== null)
+          conversionTimer = setTimeout(tick, CONVERSION_REFRESH_MS);
+      };
+      conversionTimer = setTimeout(tick, CONVERSION_REFRESH_MS);
+    }
+
+    function conversionTimerStop() {
+      if (conversionTimer !== null) {
+        clearTimeout(conversionTimer);
+        conversionTimer = null;
       }
     }
 

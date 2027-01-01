@@ -33,7 +33,8 @@ import logging
 import os
 import sqlite3
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from plugins.phrame_common.exclusions import (
@@ -108,6 +109,54 @@ SOURCES_SQL = """
      ORDER BY source
 """
 
+#: The index's own text timestamp format (``epiframe.photos.index.TIME_FORMAT``,
+#: naive local time), so the freshness check below is a plain string comparison.
+TIME_FORMAT = "%Y-%m-%dT%H:%M:%S"
+
+#: How recently the pre-convert watcher must have written a conversion record
+#: for a group to count as *running*. The watcher records a row after every
+#: photo it converts (about one every 10-30 s on the bench frame), but a single
+#: big photo can take minutes on a slow card, so the window is generous: a bar
+#: that lingers a little after the watcher stopped is harmless, a bar that
+#: vanishes while the watcher works is not.
+CONVERSION_RUNNING_WINDOW = timedelta(minutes=5)
+
+# Conversion progress: how much of a source (or event) the pre-convert watcher
+# has made already. The match is the engine's own rule (the gate in
+# ``GATED_CANDIDATES``): a record only counts for the file it was made under,
+# so a photo whose file changed since reads as not-yet-converted again. A
+# photo without a record is not-yet-converted -- no row is written until there
+# is something to record.
+CONVERSION_MATCH = """
+    LEFT JOIN conversion_status cs
+      ON cs.source = photos.source AND cs.id = photos.id
+     AND cs.created = photos.created
+"""
+
+# the same totals per source and per event: how many photos the group holds,
+# how many are converted and failed, and when the group's most recent record
+# was written (the freshness the "running" verdict reads)
+SOURCE_CONVERSION_SQL = f"""
+    SELECT photos.source, COUNT(*) AS count,
+           SUM(cs.status = 'converted') AS converted,
+           SUM(cs.status = 'failed') AS failed,
+           MAX(cs.updated) AS updated
+      FROM photos
+    {CONVERSION_MATCH}
+     GROUP BY photos.source
+"""
+
+EVENT_CONVERSION_SQL = f"""
+    SELECT COALESCE(photos.event, '') AS event, COUNT(*) AS count,
+           SUM(cs.status = 'converted') AS converted,
+           SUM(cs.status = 'failed') AS failed,
+           MAX(cs.updated) AS updated
+      FROM photos
+    {CONVERSION_MATCH}
+     WHERE {_KEPT_COPY}
+     GROUP BY photos.event
+"""
+
 #: The engine's Google Drive source name (``epiframe.sources.drive.DRIVE_SOURCE``)
 #: and the ``source_state`` key prefix the full scan stores each configured root
 #: folder's display metadata under (name, owner, link -- what the Sources tab
@@ -125,6 +174,9 @@ class Source:
     count: int
     oldest: str | None
     newest: str | None
+    # conversion progress for this source (None when the index cannot say: no
+    # conversion_status table, or the read failed); see ``_conversion``
+    conversion: dict[str, object] | None = None
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -132,6 +184,7 @@ class Source:
             "count": self.count,
             "oldest": self.oldest,
             "newest": self.newest,
+            "conversion": self.conversion,
         }
 
 
@@ -146,6 +199,9 @@ class Event:
     # the source(s) the event's kept photos come from, comma-separated; an event
     # can span sources when the same name exists in more than one collection
     sources: str = ""
+    # conversion progress for this event's kept photos (None when the index
+    # cannot say); see ``_conversion``
+    conversion: dict[str, object] | None = None
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -154,6 +210,7 @@ class Event:
             "oldest": self.oldest,
             "newest": self.newest,
             "sources": self.sources,
+            "conversion": self.conversion,
         }
 
 
@@ -179,6 +236,7 @@ class Sources:
                 events = [_event(row) for row in connection.execute(EVENTS_SQL)]
                 sources = [_source(row) for row in connection.execute(SOURCES_SQL)]
                 drive_meta = self._read_drive_meta(connection)
+                by_source, by_event = self._conversion_progress(connection)
         except sqlite3.Error as error:
             logger.info("cannot read the photo index %s: %s", self._index, error)
             return {
@@ -191,13 +249,49 @@ class Sources:
                 "error": str(error),
             }
         return {
-            "sources": [source.as_dict() for source in sources],
-            "events": [event.as_dict() for event in events],
+            "sources": [
+                replace(source, conversion=by_source.get(source.name)).as_dict()
+                for source in sources
+            ],
+            "events": [
+                replace(event, conversion=by_event.get(event.name)).as_dict()
+                for event in events
+            ],
             "total": sum(event.count for event in events),
             "focus": self._focus_dict(),
             "excluded": self._excluded_list(),
             "drive_meta": drive_meta,
         }
+
+    @staticmethod
+    def _conversion_progress(
+        connection: sqlite3.Connection,
+    ) -> tuple[dict[str, dict[str, object]], dict[str, dict[str, object]]]:
+        """Conversion progress by source and by event, for the progress bars.
+
+        ``running`` is read off the records themselves: the watcher writes a
+        row after every photo it converts, so a group whose most recent record
+        is fresh *and* still has photos pending is being converted right now.
+        A finished or a stopped watcher leaves the bars off.
+
+        An index without the ``conversion_status`` table (one predating the
+        pre-convert watcher) yields no progress -- the bars are a convenience,
+        so neither may take the whole tab down over them.
+        """
+        cutoff = (datetime.now() - CONVERSION_RUNNING_WINDOW).strftime(TIME_FORMAT)
+        try:
+            by_source = {
+                row[0]: _conversion(row, cutoff)
+                for row in connection.execute(SOURCE_CONVERSION_SQL)
+            }
+            by_event = {
+                row[0]: _conversion(row, cutoff)
+                for row in connection.execute(EVENT_CONVERSION_SQL)
+            }
+        except sqlite3.Error as error:
+            logger.debug("cannot read the conversion progress: %s", error)
+            return {}, {}
+        return by_source, by_event
 
     @staticmethod
     def _read_drive_meta(connection: sqlite3.Connection) -> dict[str, dict[str, str]]:
@@ -304,6 +398,29 @@ def _event(row: EventRow) -> Event:
 def _source(row: Row) -> Source:
     name, count, oldest, newest = row
     return Source(name=name, count=count, oldest=oldest, newest=newest)
+
+
+def _conversion(row: tuple, cutoff: str) -> dict[str, object]:
+    """One progress row (name, total, converted, failed, updated) as the dict
+    the page draws the bar from.
+
+    ``running``: photos are still pending (not converted *or* failed -- a
+    failure is settled for the bar) *and* the group's most recent conversion
+    record is fresh: the watcher writes one per photo it passes, so a fresh
+    record means it is at work on this group right now. A record older than
+    the cutoff means the watcher stopped (or finished) a while ago.
+    """
+    _name, total, converted, failed, updated = row
+    converted = int(converted or 0)
+    failed = int(failed or 0)
+    return {
+        "total": int(total),
+        "converted": converted,
+        "failed": failed,
+        "running": (
+            total > converted + failed and bool(updated) and str(updated) >= cutoff
+        ),
+    }
 
 
 def _default_index() -> Path:

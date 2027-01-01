@@ -968,7 +968,21 @@ def test_the_page_folds_the_drive_source_into_the_folder_rows(indexed):
     _status, body, _type = get(indexed.base + "/")
     text = body.decode("utf-8")
     assert "data.drive_source || null" in text
-    assert "function driveTotals" in text
+    assert "function sourceTotals" in text
+
+
+def test_the_share_card_shows_the_remote_and_its_folded_totals(indexed):
+    """The share row leads with the remote share (``//host/...``), not the local
+    mount point -- the mount point says nothing about where the photos come from
+    -- and carries the count and date range folded in from its indexed row, so
+    the share stands for itself in one row."""
+    _status, body, _type = get(indexed.base + "/")
+    text = body.decode("utf-8")
+    assert "share.remote || share.mount_point" in text  # the remote, with a fallback
+    assert "function hasTotals" in text  # the folded-totals guard
+    # the shared totals renderer serves the drive-folder, share and plain-folder
+    # cards alike (the definition plus each call site)
+    assert text.count("sourceTotals(") >= 4
 
 
 def test_the_page_wears_a_type_icon_per_source_and_no_section_captions(indexed):
@@ -992,6 +1006,22 @@ def test_the_page_wears_a_type_icon_per_source_and_no_section_captions(indexed):
     assert 'createTextNode(" · " + owner)' in text
     assert "Folders and shares" not in text
     assert "Složky a sdílení" not in text
+
+
+def test_the_add_buttons_wear_their_sources_type_icons(indexed):
+    """The three add buttons wear the same type icon as the row each one
+    creates -- the server for the share, the folder for the local folder, the
+    Drive mark for the Drive folder -- so a tap is told apart by its mark, and
+    the button reads like the row it produces."""
+    _status, body, _type = get(indexed.base + "/")
+    text = body.decode("utf-8")
+    assert '["sources-add-share", "samba"]' in text
+    assert '["sources-add-local", "local"]' in text
+    assert '["sources-add-drive", "drive"]' in text
+    # the decoration goes through the same icon helper the rows use, and the
+    # buttons lay the icon and the label out in one centred line
+    assert "prepend(sourceIcon(kind))" in text
+    assert "justify-content: center; gap: 0.45rem" in text
 
 
 def test_the_tabs_run_photos_events_sources_wifi(indexed):
@@ -1345,12 +1375,15 @@ def test_the_drive_source_card_is_folded_into_the_folder_rows(indexed):
     owner -- instead of standing as a second row of its own."""
     _status, body, _type = get(indexed.base + "/api/sources")
     data = json.loads(body)
-    # the fixture indexes one Drive photo and configures exactly its folder
+    # the fixture indexes one Drive photo and configures exactly its folder;
+    # ``conversion`` is always part of a source row (None when the index has
+    # no conversion records to report)
     assert data["drive_source"] == {
         "name": "Drive",
         "count": 1,
         "oldest": "2019-07-08T09:00:00",
         "newest": "2019-07-08T09:00:00",
+        "conversion": None,
     }
     assert [source["name"] for source in data["sources"]] == ["Local"]
 
@@ -1414,11 +1447,13 @@ def test_a_scanned_drive_folder_is_linked_and_named(tmp_path, monkeypatch):
     ]
 
 
-def test_every_indexed_source_row_carries_its_kind(tmp_path, monkeypatch):
-    """The page's type icon reads ``kind`` instead of guessing from the name:
-    a plain local folder and an SMB share look alike by name alone. The
-    engine's own names are constants and the configured rows carry the answer --
-    a share row is a share, a folder row a folder."""
+def test_a_configured_share_and_folder_are_one_row_each(tmp_path, monkeypatch):
+    """A configured share or local folder is indexed under its own name too, so
+    the index has a row for it; that row folds into the configured card (the
+    count and date range it shows under the name) instead of standing as a
+    second row of its own -- one row per source on screen, the same folding the
+    Drive source gets. The primary ``Local`` folder is not configured here, so
+    it keeps its own row, and the page's type icon still reads its ``kind``."""
     from webui.phrame_webui.sources import Sources
 
     db = tmp_path / "photos.db"
@@ -1439,8 +1474,84 @@ def test_every_indexed_source_row_carries_its_kind(tmp_path, monkeypatch):
     ]
     shares.configured["local_folders"] = [{"name": "usbphotos", "path": "/srv/usb", "exists": True}]
     webui = WebUI(FakeSlideshow(), str(tmp_path / "photo.jpg"), None, None, Sources(db), shares)
-    kinds = {source["name"]: source["kind"] for source in webui.sources_overview()["sources"]}
-    assert kinds == {"Local": "local", "attic": "samba", "usbphotos": "local"}
+    overview = webui.sources_overview()
+    # the configured share and folder leave the indexed list -- folded into
+    # their cards -- so each is one row, not two; only Local is left standing
+    assert [source["name"] for source in overview["sources"]] == ["Local"]
+    assert overview["sources"][0]["kind"] == "local"
+    attic = overview["shares"][0]
+    assert attic["count"] == 1  # folded from the indexed "attic" row
+    assert attic["oldest"] == "2021-01-02T00:00:00"
+    usbphotos = overview["local_folders"][0]
+    assert usbphotos["count"] == 1
+
+
+def test_the_conversion_progress_folds_into_the_configured_row(tmp_path, monkeypatch):
+    """The progress travels with the indexed row into the configured card, so
+    a share being converted shows its bar on its own row, not on a leftover
+    indexed source row (which the fold removes)."""
+    from datetime import datetime
+
+    from webui.phrame_webui.sources import TIME_FORMAT, Sources
+
+    db = tmp_path / "photos.db"
+    with sqlite3.connect(db) as connection:
+        connection.executescript(INDEX_SCHEMA)
+        connection.execute(
+            "CREATE TABLE conversion_status ("
+            " source TEXT NOT NULL, id TEXT NOT NULL, created TEXT NOT NULL,"
+            " status TEXT NOT NULL, signature TEXT NOT NULL, updated TEXT NOT NULL,"
+            " duration REAL, PRIMARY KEY (source, id, created))"
+        )
+        connection.executemany(
+            "INSERT INTO photos VALUES (?, ?, ?, 0, ?, ?)",
+            [
+                ("attic", "/nas/a.jpg", "2021-01-01T00:00:00", None, None),
+                ("attic", "/nas/b.jpg", "2021-01-02T00:00:00", None, None),
+            ],
+        )
+        # one of the two converted a moment ago: the watcher is mid-share
+        connection.execute(
+            "INSERT INTO conversion_status VALUES (?, ?, ?, 'converted', 'sig', ?, 1.0)",
+            (
+                "attic",
+                "/nas/a.jpg",
+                "2021-01-01T00:00:00",
+                datetime.now().strftime(TIME_FORMAT),
+            ),
+        )
+    monkeypatch.setenv("PHRAME_EVENT_FOCUS", str(tmp_path / "focus.json"))
+    shares = FakeShares()
+    shares.configured["shares"] = [
+        {"name": "attic", "mount_point": "/mnt/phrame/attic", "mounted": True}
+    ]
+    webui = WebUI(FakeSlideshow(), str(tmp_path / "photo.jpg"), None, None, Sources(db), shares)
+    overview = webui.sources_overview()
+    assert overview["sources"] == []  # the indexed row folded into the card
+    attic = overview["shares"][0]
+    assert attic["conversion"] == {"total": 2, "converted": 1, "failed": 0, "running": True}
+
+
+def test_the_page_draws_conversion_bars_and_keeps_them_moving(indexed):
+    """The bars on the sources and events tabs: one renderer every row feeds,
+    the count label from the translation bundle, and a quiet self-polling
+    timer while either tab is open -- the stream does not carry the index
+    lists, so without it the bars would never climb."""
+    _status, body, _type = get(indexed.base + "/")
+    text = body.decode("utf-8")
+    # the renderer and its call sites on the four kinds of row
+    assert "function conversionBar" in text
+    assert "appendConversionBar(info, source.conversion)" in text  # indexed sources
+    assert "appendConversionBar(info, share.conversion)" in text  # share cards
+    assert "appendConversionBar(info, event.conversion)" in text  # event rows
+    assert "appendConversionBar(info, totals && totals.conversion)" in text  # drive cards
+    # the label comes from the bundle, and the CSS draws the track
+    assert "I18N.converting" in text
+    assert ".conv-track" in text
+    # the timer: started by the tab switch, quiet loads only, stopped on leaving
+    assert "function conversionTimerStart" in text
+    assert "conversionTimerStop();" in text
+    assert "loadSources(true)" in text
 
 
 @pytest.mark.parametrize(
