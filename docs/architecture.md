@@ -221,6 +221,6 @@ phrame/
   with backoff, degraded mode = cached renders.
 - **Power cuts** — atomic writes, WAL SQLite, boot sweep.
 - **Ordering fairness** — configurable half-life + coverage tests.
-- **Fleet update storms** — jittered timers, deploy keys.
+- **Fleet update storms** — jittered timers (public repos, no credentials).
 - **Single-maintainer upstreams** — pin the fork's submodule and own the
   commits on its `phrame` branch.

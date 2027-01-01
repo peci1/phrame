@@ -16,32 +16,24 @@
 #
 # Environment:
 #   PHRAME_CONFIG_REPO      config repo to pull from (default: this fleet's,
-#                           over SSH -- the repo is private)
+#                           public repo over anonymous HTTPS -- both repos
+#                           are public, no deploy key exists on the frame)
 #   PHRAME_CONFIG_VERSION   tag to pin to, or `latest` (default: latest)
-#   PHRAME_FLEET_REPO       fleet-config repo (default: over SSH -- private)
+#   PHRAME_FLEET_REPO       fleet-config repo (default: public, anonymous
+#                           HTTPS)
 #   PHRAME_FLEET_VERSION    fleet-config tag to pin to, or `latest` (default)
-#   PHRAME_DEPLOY_KEY       read-only SSH deploy key (default:
-#                           /etc/phrame/deploy_key; the same key can be
-#                           registered on both repos)
 #   PHRAME_BOOT_WAIT        seconds to wait for the repo to become reachable
 #                           before giving up on this boot (default: 1200)
 set -euo pipefail
 
-REPO="${PHRAME_CONFIG_REPO:-git@github.com:peci1/phrame.git}"
+REPO="${PHRAME_CONFIG_REPO:-https://github.com/peci1/phrame.git}"
 VERSION="${PHRAME_CONFIG_VERSION:-latest}"
-FLEET_REPO="${PHRAME_FLEET_REPO:-git@github.com:peci1/phrame-fleet-config.git}"
+FLEET_REPO="${PHRAME_FLEET_REPO:-https://github.com/peci1/phrame-fleet-config.git}"
 FLEET_VERSION="${PHRAME_FLEET_VERSION:-latest}"
 BOOT_WAIT="${PHRAME_BOOT_WAIT:-1200}"
-# Read-only SSH deploy key for the private config repo (placed on the device at
-# imaging time, never committed); see docs/deploy.md.
-DEPLOY_KEY="${PHRAME_DEPLOY_KEY:-/etc/phrame/deploy_key}"
 
-# Never prompt for credentials (a headless frame has no terminal); use the
-# deploy key for SSH URLs when present.
+# Never prompt for credentials (a headless frame has no terminal).
 export GIT_TERMINAL_PROMPT=0
-if [[ -f "${DEPLOY_KEY}" ]]; then
-    export GIT_SSH_COMMAND="ssh -i ${DEPLOY_KEY} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
-fi
 
 APP_DIR=/opt/phrame
 CURRENT="${APP_DIR}/current"
@@ -71,6 +63,9 @@ apply_fleet_config() {
     if [[ ! -d "${FLEET_REPO_DIR}/.git" ]]; then
         git clone --quiet "${FLEET_REPO}" "${FLEET_REPO_DIR}"
     fi
+    # Point the checkout at the configured URL (self-heal for checkouts
+    # carrying the old SSH origin).
+    git -C "${FLEET_REPO_DIR}" remote set-url origin "${FLEET_REPO}"
     git -C "${FLEET_REPO_DIR}" fetch --quiet --tags origin
     git -C "${FLEET_REPO_DIR}" checkout --quiet --force "refs/tags/${target}"
     git -C "${FLEET_REPO_DIR}" clean --quiet -fdx
@@ -121,6 +116,9 @@ if [[ ! -d "${REPO_DIR}/.git" ]]; then
     git clone --quiet "${REPO}" "${REPO_DIR}"
 fi
 cd "${REPO_DIR}"
+# Point the checkout at the configured URL (self-heal for checkouts
+# carrying the old SSH origin).
+git remote set-url origin "${REPO}"
 git fetch --quiet --tags origin
 git checkout --quiet "refs/tags/${VERSION}"
 
@@ -135,6 +133,9 @@ git checkout --quiet "refs/tags/${VERSION}"
 # checkout of the config repo leaves the submodule at whatever commit the
 # previous run left it at.
 log "syncing the engine submodule"
+# sync first: a checkout cloned before the submodule URL moved to HTTPS still
+# carries the old URL in its .git/config.
+git submodule sync --quiet vendor/epiframe
 git submodule update --init vendor/epiframe || {
     log "engine submodule sync failed"
     exit 1

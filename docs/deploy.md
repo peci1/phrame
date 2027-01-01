@@ -202,43 +202,20 @@ failure is logged and the cycle continues.
 Screen resolution and the other panel settings are the same for every frame and
 live in the engine's shipped `config.cfg`, not in the fleet files.
 
-## Granting a frame read access to the (private) repos
+## How frames pull the repos: no credentials
 
-Both repositories (the code repo and the fleet-config repo) are **private**, so
-a frame cannot pull them anonymously -- the updater and the bootstrap need read
-access, or no update (app *or* fleet config) can ever arrive. The clean way for
-a headless device is a **read-only SSH deploy key**:
+Both repositories (the code repo and the fleet-config repo) are **public**, so
+`phrame-update.sh` / `phrame-bootstrap.sh` pull them **anonymously over HTTPS**.
+No deploy key, token or other credential lives on a frame -- there is nothing
+to place at imaging time, nothing to revoke, and nothing to rotate. Integrity
+does not come from repo access control but from the minisign signature each
+release carries, verified against the trust anchor pinned at imaging time (see
+"Release signing: the trust anchor" above).
 
-1. Generate a key pair. One key for the whole fleet is enough -- the repos hold
-   no secrets (the Drive key and Wi-Fi passphrase live only as age ciphertext,
-   and a frame has no decryption identity), so read access to them is low-risk:
-
-   ```sh
-   ssh-keygen -t ed25519 -N "" -f phrame_deploy -C "phrame fleet (read-only)"
-   ```
-
-2. Add `phrame_deploy.pub` to GitHub -> **each** repository (the code repo *and*
-   the fleet-config repo) -> **Settings -> Deploy keys**, leaving **"Allow write
-   access" unchecked** (read-only). The same public key can serve both.
-
-3. Place the private key on each frame at `/etc/phrame/deploy_key` (mode 0600,
-   owned by root) -- via cloud-init `write_files` at imaging time, or by hand:
-
-   ```sh
-   sudo install -D -m 0600 -o root -g root phrame_deploy /etc/phrame/deploy_key
-   ```
-
-4. Nothing else: `phrame-update.sh` / `phrame-bootstrap.sh` pull from
-   `git@github.com:peci1/phrame.git` and `git@github.com:peci1/
-   phrame-fleet-config.git` and pick the key up automatically
-   (`GIT_SSH_COMMAND`, `StrictHostKeyChecking=accept-new`).
-
-Revoke a frame by removing its deploy key; rotate by adding a new key pair,
-placing it, then removing the old one.
-
-Alternatives: a fine-grained **read-only PAT** in the device's git credential
-store (if you prefer HTTPS), or making the repo **public** (then no credentials
-are needed -- but hostnames, Wi-Fi SSIDs and Drive folder ids become public).
+Running your own releases (a fork) needs no code-repo edit either: pin
+`PHRAME_CONFIG_REPO` / `PHRAME_FLEET_REPO` to your forks in the units, and put
+your own minisign public key in your fleet config -- the in-repo `minisign.pub`
+stays upstream's, so the fork stays diffable.
 
 ## OS updates
 
@@ -250,11 +227,13 @@ hung frame independently.
 ## Bringing up a frame
 
 There is no in-place migration (ADR 0012 amendment). A frame is brought up by
-**flashing a fresh microSD**: build the image, place the deploy key and the
-Drive key at imaging time, and the first boot enrols the frame with
-`phrame-bootstrap.sh`, after which it pulls this repository through the signed
-channel. The retired root-run updater and its one-shot migration playbook are
-gone from the repository; a freshly flashed frame never receives them.
+**flashing a fresh microSD**: build the image -- the only secret placed at
+imaging time is the Drive key, inside the generated `user-data` (the repos are
+public, so no other credential goes on the card) -- and the first boot enrols
+the frame with `phrame-bootstrap.sh`, after which it pulls this repository
+through the signed channel. The retired root-run updater and its one-shot
+migration playbook are gone from the repository; a freshly flashed frame never
+receives them.
 
 ## Verifying a frame is healthy
 
