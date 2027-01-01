@@ -82,9 +82,29 @@ export GIT_CONFIG_VALUE_1="${FLEET_REPO_DIR}"
 # is fine for these logs; the progress lines above go to the journal anyway.
 LOG_DIR=/run/phrame-updater
 MARKER=PHRAME_RELEASE          # file inside a release: version + commit
+# Marker file shown on the display while an update is actively in progress
+# (not during the initial "checking" phase, only when actual work begins).
+# The power daemon also checks this to avoid powering off mid-update.
+UPDATE_MARKER=/run/phrame/update-in-progress
 
 log() { echo "phrame-update: $*"; }
 fail() { log "FAIL: $*"; exit 1; }
+
+# Create the update marker to indicate active work (shown on display, 
+# blocks poweroff until cleared)
+mark_update_start() {
+    mkdir -p "$(dirname "$UPDATE_MARKER")"
+    echo "started=$(date -Iseconds)" >"$UPDATE_MARKER"
+    log "update in progress, marking display"
+}
+
+# Remove the update marker when work is complete or failed
+mark_update_end() {
+    rm -f "$UPDATE_MARKER"
+}
+
+# Ensure marker is cleaned up even on error
+trap mark_update_end EXIT
 
 # --- fleet configuration (a second, independently signed release channel) ------
 # The fleet-config repo (phrame-fleet-config) carries its own signed v* tags.
@@ -188,6 +208,9 @@ if ((DRY_RUN)); then
     log "dry run: would move ${INSTALLED_REV:-<none>} -> ${VERSION} (${TARGET_COMMIT})"
     exit 0
 fi
+
+# Actual work begins now - mark for display and poweroff blocking
+mark_update_start
 
 # Forward-only: a release may only move the symlink to a descendant of the
 # installed commit, so a stale or replayed tag can never downgrade a frame.

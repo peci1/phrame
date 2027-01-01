@@ -111,8 +111,8 @@ if [[ "$(id -u)" -ne 0 ]]; then
 fi
 
 # Runtime packages the frame cannot do without. The image recipe
-# (deploy/image/customise.sh) installs all of them; ensure them here too so a
-# live frame -- or one customised before a package was added -- converges:
+# (deploy/image/prepare_rootfs.sh) installs all of them; ensure them here too
+# so a live frame -- or one customised before a package was added -- converges:
 #   fim       the resident display engine (fim_display=1, phrame-fim.service)
 #   i2c-tools i2cdetect for board diagnostics (a command, not a Python library)
 #   minisign  verifies every signed release (deploy/signing/verify.sh, run by
@@ -126,9 +126,9 @@ fi
 # interpreter has one answer. The bootstrap is the only thing that runs without
 # the venv, and it runs before one exists by design.
 #
-# The I2C bus itself (dtparam=i2c_arm=on) is a boot-partition line, set by
-# deploy/image/customise.sh. Best-effort: a frame with no network yet simply
-# retries via the update timer.
+# The I2C bus itself (dtparam=i2c_arm=on) is a boot-partition line, set by the
+# image recipe (deploy/image/). Best-effort: a frame with no network yet
+# simply retries via the update timer.
 missing=()
 command -v fim >/dev/null 2>&1 || missing+=(fim)
 command -v i2cdetect >/dev/null 2>&1 || missing+=(i2c-tools)
@@ -390,7 +390,7 @@ stage_unit "${REPO_ROOT}/plugins/phrame_preconvert/phrame-preconvert.service" \
 # on an already provisioned frame is a harmless one-shot check. The unit runs
 # through the wrapper rather than the venv directly: on a factory-fresh frame
 # the venv does not exist yet, and provisioning is what brings the network up
-# so this very script can run. The image installs both too (customise.sh).
+# so this very script can run. The image installs both too (prepare_rootfs.sh).
 stage_bin "${REPO_ROOT}/deploy/device/phrame-provision.sh" phrame-provision.sh 0755
 stage_unit "${REPO_ROOT}/provision/phrame_provision/phrame-provision.service" \
     phrame-provision.service
@@ -407,6 +407,10 @@ install -d "${REL_SHARE}" /usr/local/share/phrame
 install -m 0644 "${REPO_ROOT}/deploy/device/phrame-welcome.jpg" \
     "${REL_SHARE}/welcome.jpg"
 ln -sfn "${CURRENT}/share/welcome.jpg" /usr/local/share/phrame/welcome.jpg
+# The update indicator shown while an update is actively in progress
+install -m 0644 "${REPO_ROOT}/deploy/device/phrame-update.jpg" \
+    "${REL_SHARE}/update.jpg"
+ln -sfn "${CURRENT}/share/update.jpg" /usr/local/share/phrame/update.jpg
 install -m 0644 "${REPO_ROOT}/deploy/device/Lat2-VGA14.psf.gz" \
     "${REL_SHARE}/Lat2-VGA14.psf.gz"
 ln -sfn "${CURRENT}/share/Lat2-VGA14.psf.gz" \
@@ -438,6 +442,10 @@ stage_bin "${REPO_ROOT}/deploy/device/phrame-smb" phrame-smb 0755
 stage_bin "${REPO_ROOT}/deploy/device/phrame-update.sh" phrame-update.sh 0755
 stage_unit "${REPO_ROOT}/deploy/device/phrame-update.service" phrame-update.service
 stage_unit "${REPO_ROOT}/deploy/device/phrame-update.timer" phrame-update.timer
+# The update display service watches for the update marker and tells fim to
+# show the update indicator image while an update is in progress.
+stage_bin "${REPO_ROOT}/deploy/device/phrame-update-display.sh" phrame-update-display.sh 0755
+stage_unit "${REPO_ROOT}/deploy/device/phrame-update-display.service" phrame-update-display.service
 
 if ((DAEMONS)); then
     stage_unit "${REPO_ROOT}/input/phrame_input/phrame-input.service" \

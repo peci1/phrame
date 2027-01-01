@@ -1,0 +1,14 @@
+[Unit]
+Description=phrame update display (shows update indicator during active updates)
+# Start after fim is up so we can send it commands
+After=phrame-fim.service
+Wants=phrame-fim.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/phrame-update-display.sh
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=phrame.target
