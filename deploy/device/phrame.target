@@ -1,7 +1,7 @@
 [Unit]
 Description=phrame photo frame
 # Normal frame operation, and the default boot target (set at image time by
-# deploy/image/customise.sh and on every device by deploy/device/setup.sh).
+# deploy/image/prepare_rootfs.sh and on every device by deploy/device/setup.sh).
 #
 # Reaching this target brings up a full multi-user system *and* the phrame
 # application: every phrame-specific unit is WantedBy=phrame.target, and this

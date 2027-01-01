@@ -24,43 +24,62 @@ rootfs (ADR 0010).
 
 ## Build steps (summary)
 
-1. Flash Raspberry Pi OS Lite 32-bit to the microSD.
-2. Mount the root partition and run `customise.sh <mount> [hostname]`, which
-   chroots into the image to:
-   - create the unprivileged `phrame` user,
-   - install the base packages (ImageMagick, fbi, python3, ...),
-   - enable the hardware watchdog overlay + systemd runtime watchdog,
-   - apply the SD-card write budget (ADR 0018: volatile journald, zram swap,
-     no on-card swapfile),
-   - trim the units a frame does not need (cloud-init, rpi-resize-swap-file,
-     rfkill, bluetooth, alsa; `NetworkManager-wait-online` disabled, avahi
-     kept), mask the rpi-swap generator's zram-writeback units (they fail once
-     `rpi-resize-swap-file` is masked, and there is no on-card swapfile to
-     write back to anyway) and set the hostname.
-   The trim/hostname/SD steps are also runnable on their own:
-   `customise.sh --tail <mount> [hostname]` (an already-customised image) and
-   `customise.sh --live [hostname]` (a running frame -- this is how the bench
-   device was brought to the same state without a reflash).
-   The boot partition's `config.txt` is edited around this (the panel overlay,
-   `dtparam=watchdog=on`, and `dtparam=i2c_arm=on` for the TPhat button board --
-   a Cap1166 on I2C; the `touchphat`/`cap1xxx` libraries it needs are vendored
-   in `deploy/vendor/`) -- see `docs/build-image.md` step 4.
-3. Seed the application slot (`/opt/phrame/current`) from a signed release
+1. Download the Raspberry Pi OS Lite 32-bit image (no Imager customisation).
+2. Loop-mount the image -- rootfs at `/mnt/phrame-root`, the boot partition
+   nested at `/mnt/phrame-root/boot/firmware` (losetup/mount commands in
+   `docs/build-image.md` step 2) -- and run one command that prepares both
+   halves: `prepare.sh <mount> <hostname>`, as yourself (no `sudo` -- the
+   scripts elevate internally only where root is required, which keeps the
+   caller's session keyring alive for the boot half). It orchestrates:
+   - `prepare_rootfs.sh`, which chroots into the image to:
+     - create the unprivileged `phrame` user,
+     - install the base packages (ImageMagick, fbi, python3, ...),
+     - enable the hardware watchdog overlay + systemd runtime watchdog,
+     - apply the SD-card write budget (ADR 0018: volatile journald, zram swap,
+       no on-card swapfile),
+     - trim the units a frame does not need (cloud-init, rpi-resize-swap-file,
+       rfkill, bluetooth, alsa; `NetworkManager-wait-online` disabled, avahi
+       kept), mask the rpi-swap generator's zram-writeback units (they fail once
+       `rpi-resize-swap-file` is masked, and there is no on-card swapfile to
+       write back to anyway) and set the hostname.
+   - `prepare_boot.sh`, which generates the boot-partition files (via
+     `prepare_boot.py`) into a temporary staging directory and copies them
+     into the boot partition (`<mount>/boot/firmware`, or `PHRAME_BOOT_DIR`;
+     the copy is the only step that may need `sudo`): user-data, optionally
+     network-config, and the managed
+     `config.txt` block -- the fleet config's `boot:` section (the
+     `dtparam=watchdog=on` overlay, `dtparam=i2c_arm=on` for the TPhat button
+     board -- a Cap1166 on I2C whose `touchphat`/`cap1xxx` libraries are
+     vendored in `deploy/vendor/` -- and the panel/display timing) becomes a
+     generated, marker-delimited block in the file's general section (before
+     any `[section]` header); nothing in `config.txt` is edited by hand.
+   The rootfs half is also runnable on its own:
+   `prepare_rootfs.sh --tail <mount> [hostname]` (an already-customised image)
+   and `prepare_rootfs.sh --live [hostname]` (a running frame -- this is how
+   the bench device was brought to the same state without a reflash); through
+   `prepare.sh` the matching `--tail`/`--live` modes never touch the boot
+   partition. The boot half runs on its own via `prepare_boot.sh <mount>
+   <hostname>` (or `prepare.sh --boot-only`). See `docs/build-image.md`
+   step 2.
+3. Flash the customised image to the microSD (`dd` or Imager). Flashed first
+   instead? Customise the card the same way afterwards (`docs/build-image.md`
+   step 4).
+4. Seed the application slot (`/opt/phrame/current`) from a signed release
    artifact -- the engine + plugins + the patch series (the engine updater
    maintains it afterwards; ADR 0004).
-4. Generate the boot-partition files with
-   `generate_user_data.py <hostname>` -- hostname, SSH keys and the Drive key
-   come from the `phrame-fleet-config` repo (`fleet.yml` +
-   `devices/<hostname>.yml` + the age-encrypted `secrets/`); see
-   `docs/build-image.md` and the fleet repo's README. The input
-   `profile.yaml` is copied on by hand when the frame is not the default
-   TPhat layout.
-5. First boot: provisioning takes over if no Wi-Fi is configured (QR + captive
+5. The boot-partition files (`user-data`, optionally `network-config`) are
+   generated by step 2's boot half: hostname, SSH keys and the Drive key come
+   from the `phrame-fleet-config` repo (`fleet.yml` + `devices/<hostname>.yml`
+   + the age-encrypted `secrets/`); see `docs/build-image.md` and the fleet
+   repo's README. The input `profile.yaml` is copied on by hand when the frame
+   is not the default TPhat layout.
+6. First boot: provisioning takes over if no Wi-Fi is configured (QR + captive
    portal); otherwise the engine starts. See `docs/deploy.md`.
 
-> `customise.sh` is a build-host script; run it where the image can be chrooted
-> (a Pi, or an arm host with qemu-user for foreign architectures). It is
-> shellcheck-clean but its effects are confirmed on the hardware.
+> The image scripts are build-host scripts; run `prepare.sh` where the image
+> can be chrooted (a Pi, or an arm host with qemu-user for foreign
+> architectures). They are shellcheck-clean but their effects are confirmed on
+> the hardware.
 
 ## Seed leftovers on the boot partition
 
@@ -70,5 +89,5 @@ on the boot partition. The trim masks cloud-init, so those files are inert
 after the first boot; they are left in place (harmless, and the masking is
 reversible). `userconfig.service`/`rpi-resize.service` are one-shot first-boot
 units: already spent on a flashed card, and not needed on a reflash because
-`customise.sh` creates the user and the host workflow resizes the image before
-flashing.
+`prepare_rootfs.sh` creates the user and the host workflow resizes the image
+before flashing.

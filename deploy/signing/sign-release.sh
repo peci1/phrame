@@ -5,7 +5,7 @@
 # The secret key never lives as a loose file on the build host: it is stored in
 # the system keyring (Secret Service -- GNOME Keyring, KWallet) and looked up
 # with secret-tool, mirroring the age identity used at image generation time
-# (deploy/image/generate_user_data.py). minisign reads the secret key from a
+# (deploy/image/prepare_boot.py). minisign reads the secret key from a
 # real file and the passphrase from stdin, so the key is written to a
 # tmpfs-backed temporary directory for the duration of the run only -- it
 # never lands on persistent disk, in the repo, or in shell history.

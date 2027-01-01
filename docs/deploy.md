@@ -7,7 +7,7 @@ doing one job:
 | Channel | Mechanism | Covers |
 |---|---|---|
 | OS + config | `ansible-pull` on a timer | packages, units, users, network, watchdog |
-| Application + fleet config | `phrame-update.sh` on a timer | engine + plugins (A/B with rollback), hostname, Wi-Fi, centrally managed sources |
+| Application + fleet config | `phrame-update.sh` on a timer | engine + plugins (A/B with rollback), hostname, centrally managed sources |
 
 Neither channel touches the other's slot: ansible never moves the application,
 the application updater never rewrites OS config.
@@ -64,7 +64,7 @@ trusts is resolved in order:
 1. `$PHRAME_MINISIGN_PUB` -- an operator override;
 2. `/etc/phrame/minisign.pub` -- the key **pinned at imaging time**:
    `fleet.yml`'s `signing.minisign_pub` (a public key, safe to commit) is
-   baked into the boot `user-data` by `deploy/image/generate_user_data.py`;
+   baked into the boot `user-data` by `deploy/image/prepare_boot.py`;
 3. `deploy/signing/minisign.pub` -- the copy shipped in the code repository.
 
 The in-repo key is only the **upstream default**: it lives in the very repo
@@ -128,7 +128,7 @@ The ordering hook that lets the phrame ordering plugin drive selection (the
 `0008-ordering-hook` change on the engine fork's `phrame` branch, ADR 0014)
 is part of the application artifact and ships with it.
 
-## Fleet configuration: per-device sources, hostname, Wi-Fi
+## Fleet configuration: per-device sources, hostname, Wi-Fi (imaging-time)
 
 Each frame's identity and its photo sources are configuration **in a separate
 repository** (`phrame-fleet-config`), checked out (gitignored) at
@@ -143,7 +143,7 @@ releases.
 ```
 deploy/
   apply_fleet_config.py        # the applier, run by the update + bootstrap
-  image/generate_user_data.py  # imaging-time: fleet + device yml -> boot user-data
+  image/prepare_boot.py        # imaging-time: fleet + device yml -> boot user-data
   fleet/                       # the phrame-fleet-config checkout (gitignored)
     fleet.yml                  # fleet-wide defaults (sources, owner SSH keys,
                                #   signing.minisign_pub: the pinned trust anchor)
@@ -163,10 +163,12 @@ deploy/
 - **No plaintext secrets in the repo**: the Drive service-account key and any
   Wi-Fi passphrase are age-encrypted blobs in the fleet repo's `secrets/`,
   decrypted only on the build host at imaging time and placed on the device
-  (by the generated `user-data`, see `docs/build-image.md`); the yml files
-  reference them by path (`sources.drive.key_file`, `wifi.psk_file`). The
-  Wi-Fi step never touches a working connection when no passphrase file is
-  present.
+  (by the generated `user-data` / `network-config`, see `docs/build-image.md`);
+  the yml files reference the Drive key by path (`sources.drive.key_file`).
+  The applier never touches Wi-Fi: the network is a provisioning-time fact
+  (the boot partition's `network-config`, consumed once by cloud-init), so a
+  signed release can never rotate a passphrase -- changing the Wi-Fi of a
+  running frame means re-imaging or SSH access.
 - **Adding a frame**: copy `devices/phrame-fd44bf.yml` to `<its-hostname>.yml`,
   set its `hostname` and Drive folders, commit and cut a signed release.
 - **Pushing a source to some/all frames**: add the folder id to `fleet.yml`
@@ -201,8 +203,8 @@ access, or no update (app *or* fleet config) can ever arrive. The clean way for
 a headless device is a **read-only SSH deploy key**:
 
 1. Generate a key pair. One key for the whole fleet is enough -- the repos hold
-   no secrets (the Drive key and Wi-Fi passphrase are referenced by path, never
-   stored), so read access to them is low-risk:
+   no secrets (the Drive key and Wi-Fi passphrase live only as age ciphertext,
+   and a frame has no decryption identity), so read access to them is low-risk:
 
    ```sh
    ssh-keygen -t ed25519 -N "" -f phrame_deploy -C "phrame fleet (read-only)"

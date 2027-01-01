@@ -1,12 +1,12 @@
 """Fleet configuration applier (``deploy/apply_fleet_config.py``).
 
 The applier reconciles a frame's centrally managed configuration (hostname,
-Wi-Fi, photo sources) from the fleet-config repository (phrame-fleet-config,
+photo sources) from the fleet-config repository (phrame-fleet-config,
 checked out gitignored at ``deploy/fleet/``): ``fleet.yml`` +
 ``devices/<hostname>.yml``. These tests cover the pure logic -- the deep
 merge and the comment-preserving INI editing -- plus source reconciliation
-against a temporary config.cfg. The hostname/Wi-Fi steps shell out to
-``hostnamectl``/``nmcli`` and are covered by the on-frame check, not here.
+against a temporary config.cfg. The hostname step shells out to
+``hostnamectl`` and is covered by the on-frame check, not here.
 """
 
 from __future__ import annotations
@@ -148,3 +148,12 @@ class TestReconcileSources:
         # the applier ships with the code repo; the configuration data lives in
         # the gitignored deploy/fleet checkout next to it
         assert applier.FLEET_DIR == ROOT / "deploy" / "fleet"
+
+    def test_the_applier_never_touches_wifi(self) -> None:
+        # Wi-Fi is a provisioning-time fact (the boot partition's
+        # network-config); this signed channel must never carry or rotate a
+        # passphrase, so the applier has no networking code at all. A device
+        # file's wifi: block is read (and ignored) at imaging time only.
+        source = _APPLIER.read_text().lower()
+        assert "nmcli" not in source
+        assert not hasattr(applier, "apply_wifi")

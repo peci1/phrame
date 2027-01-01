@@ -16,8 +16,9 @@ phrame_cache_dir: /var/lib/phrame/cache # reserved; the render cache lives
 # Base OS packages: the display engine + preprocessing + the Python runtime.
 # ImageMagick does the preprocessing; fim is the resident display engine the
 # shipped config uses (fim_display=1, ADR 0006) and fbi the fallback. Kept in
-# sync with the image recipe (deploy/image/customise.sh) -- a frame reached by
-# ansible-pull must end up with exactly the packages a freshly imaged one has.
+# sync with the image recipe (deploy/image/prepare_rootfs.sh) -- a frame
+# reached by ansible-pull must end up with exactly the packages a freshly
+# imaged one has.
 #
 # This list is the OS-level package channel for frames already in the field:
 # ansible-pull applies it on every timer tick, so adding a package here is how

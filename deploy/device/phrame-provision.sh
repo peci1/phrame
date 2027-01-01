@@ -13,7 +13,7 @@
 #
 # That second case is safe only because the provisioning code imports nothing
 # beyond the standard library, segno and Pillow -- and the image installs those
-# two with apt (deploy/image/customise.sh) precisely so this script can run
+# two with apt (deploy/image/prepare_rootfs.sh) precisely so this script can run
 # before any venv exists. test/unit/test_provision_first_boot.py pins that
 # import list: a provisioning change that reaches for a venv-only dependency
 # would silently break first boot on a frame that has no network yet, which is
@@ -23,7 +23,7 @@ set -euo pipefail
 # Overridable for tests; the defaults are the installed layout.
 VENV_PYTHON="${PHRAME_PROVISION_PYTHON:-/opt/phrame/venv/bin/python}"
 SYSTEM_PYTHON="${PHRAME_PROVISION_SYSTEM_PYTHON:-/usr/bin/python3}"
-# Where setup.sh and customise.sh put the package tree.
+# Where setup.sh and prepare_rootfs.sh put the package tree.
 SRC="${PHRAME_PROVISION_SRC:-/opt/phrame/src}"
 
 if [[ -x "${VENV_PYTHON}" ]]; then

@@ -9,8 +9,8 @@
 # frame that has never had one. That second branch is what makes a
 # factory-fresh frame work at all -- this unit runs *before* the bootstrap that
 # builds the venv, and provisioning is what brings the network up so the
-# bootstrap can pull the repository. Both customise.sh (the image) and setup.sh
-# (a live frame) install this unit; both put the tree on /opt/phrame/src.
+# bootstrap can pull the repository. Both prepare_rootfs.sh (the image) and
+# setup.sh (a live frame) install this unit; both put the tree on /opt/phrame/src.
 [Unit]
 Description=phrame first-boot Wi-Fi provisioning (AP + captive portal)
 After=NetworkManager.service

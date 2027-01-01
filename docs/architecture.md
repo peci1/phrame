@@ -184,7 +184,8 @@ phrame/
   docs/adr/                               # decision records (docs/adr/README.md)
   docs/hardware/                          # original partition layout, power circuit
   deploy/
-    image/{customise.sh,partitions.txt,generate_user_data.py,README.md}
+    image/{prepare.sh,prepare_rootfs.sh,prepare_boot.sh,prepare_boot.py,
+           partitions.txt,README.md}
     ansible/{pull.sh,site.yml,inventory/,group_vars/,
              roles/{base,network,users,watchdog,phrame,updates}/}
     signing/{minisign.pub,make-manifest.py,verify.sh}

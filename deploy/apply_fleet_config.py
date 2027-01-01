@@ -13,19 +13,20 @@ hostname: ``fleet.yml`` holds the fleet-wide defaults and
 What is applied (idempotently):
 
 * **hostname** -- ``hostnamectl set-hostname`` when it differs.
-* **Wi-Fi** -- a NetworkManager connection for ``wifi.ssid``. The passphrase
-  is never in the repo: it is read from ``wifi.psk_file`` on the device
-  (placed at imaging time). With no readable passphrase the connection is
-  left untouched (a frame that is already connected keeps working).
 * **photo sources** -- reconciled into the engine's ``config.cfg``:
   the local folder and the centrally managed Drive folders. User-added
   sources are preserved: Drive folders are *unioned* (centrally managed
   folders are appended, existing ones -- including ones the user added in the
   WebUI -- are never removed).
 
-Secrets never live here: the Drive service-account key and the Wi-Fi
-passphrase are referenced by path (``sources.drive.key_file``,
-``wifi.psk_file``) and placed on the device at imaging time.
+Wi-Fi is deliberately *not* applied here: it is a provisioning-time concern
+(the boot partition's ``network-config`` is consumed by cloud-init once, at
+first boot). This signed channel must never rotate passphrases -- the fleet
+repo holds only age ciphertext and a frame has no decryption identity -- so
+the applier touches no networking.
+
+Secrets never live here: the Drive service-account key is referenced by
+path (``sources.drive.key_file``) and placed on the device at imaging time.
 
 usage: apply_fleet_config.py [--hostname NAME] [--fleet-dir DIR] [--config PATH] [--dry-run]
 """
@@ -145,41 +146,6 @@ def apply_hostname(hostname: str | None, dry_run: bool) -> None:
             log(f"hostnamectl failed ({result.stderr.strip()}); continuing")
 
 
-def apply_wifi(wifi: dict, dry_run: bool) -> None:
-    ssid = wifi.get("ssid")
-    if not ssid:
-        return
-    existing = run(["nmcli", "-t", "connection", "show"], check=False).stdout if not dry_run else ""
-    have = any(line.split(":")[0] == ssid for line in existing.splitlines())
-    # The passphrase never lives in the repo: read it from the device file the
-    # imaging step placed. Without it, do not touch an existing connection.
-    psk_file = wifi.get("psk_file")
-    psk = None
-    if psk_file:
-        path = Path(psk_file)
-        if path.is_file():
-            psk = path.read_text().strip() or None
-    if psk is None and not have:
-        log(
-            f"wifi {ssid!r}: no passphrase at {psk_file!r} and no existing "
-            "connection; leaving Wi-Fi alone"
-        )
-        return
-    if dry_run:
-        log(f"wifi {ssid!r}: would ensure a connection")
-        return
-    # `wifi connect` is idempotent: it re-connects (and updates the stored
-    # passphrase of) an existing connection, or creates one.
-    cmd = ["nmcli", "device", "wifi", "connect", ssid]
-    if psk:
-        cmd += ["password", psk]
-    result = run(cmd, check=False)
-    if result.returncode == 0:
-        log(f"wifi {ssid!r}: connection ensured")
-    else:
-        log(f"wifi {ssid!r}: connect failed ({result.stderr.strip()}); leaving as-is")
-
-
 def reconcile_sources(sources: dict, config_path: Path, dry_run: bool) -> bool:
     """Write the centrally managed sources into the engine config.cfg.
 
@@ -284,7 +250,6 @@ def main() -> int:
     config = deep_merge(fleet, device)
 
     apply_hostname(config.get("hostname"), args.dry_run)
-    apply_wifi(config.get("wifi") or {}, args.dry_run)
     sources_changed = reconcile_sources(config.get("sources") or {}, args.config, args.dry_run)
 
     if sources_changed and not args.dry_run:

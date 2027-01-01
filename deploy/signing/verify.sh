@@ -18,7 +18,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Trust anchor resolution order:
 #   1. $PHRAME_MINISIGN_PUB (operator override / third-party pinning),
 #   2. the key pinned at imaging time (/etc/phrame/minisign.pub, written by
-#      deploy/image/generate_user_data.py from fleet.yml's signing.minisign_pub),
+#      deploy/image/prepare_boot.py from fleet.yml's signing.minisign_pub),
 #   3. the copy shipped in this repository.
 # The in-repo key is only the upstream default: it lives in the very repo being
 # verified, so anyone who can push could swap it -- the pinned key is the one

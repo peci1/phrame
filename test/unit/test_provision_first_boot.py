@@ -25,13 +25,13 @@ ROOT = Path(__file__).resolve().parents[2]
 WRAPPER = ROOT / "deploy/device/phrame-provision.sh"
 UNIT = ROOT / "provision/phrame_provision/phrame-provision.service"
 BOOTSTRAP_UNIT = ROOT / "deploy/device/phrame-bootstrap.service"
-CUSTOMISE = ROOT / "deploy/image/customise.sh"
+PREPARE_ROOTFS = ROOT / "deploy/image/prepare_rootfs.sh"
 SETUP = ROOT / "deploy/device/setup.sh"
 PROVISION = ROOT / "provision/phrame_provision"
 
 # What the image installs with apt for the pre-venv run, and all that
 # provisioning may import. Adding to the right-hand set means adding the package
-# to customise.sh's apt list in the same change.
+# to prepare_rootfs.sh's apt list in the same change.
 SYSTEM_PACKAGES = {"segno", "PIL"}
 
 
@@ -143,9 +143,9 @@ def test_the_bootstrap_asks_for_provisioning_to_run_first() -> None:
 
 
 def test_both_units_are_started_by_the_frame_target() -> None:
-    customise = CUSTOMISE.read_text()
+    rootfs = PREPARE_ROOTFS.read_text()
     for unit in ("phrame-provision.service", "phrame-bootstrap.service"):
-        assert f"phrame.target.wants/{unit}" in customise, (
+        assert f"phrame.target.wants/{unit}" in rootfs, (
             f"{unit} is not enabled under phrame.target in the image"
         )
     # a live frame gets it from setup.sh, which enables it without starting it
@@ -159,7 +159,7 @@ def test_the_image_installs_provisioning_and_what_it_imports() -> None:
     """A factory-fresh frame must be able to raise its access point before the
     application exists, so the image carries the tree, the unit, the wrapper and
     the two Python packages provisioning imports."""
-    text = CUSTOMISE.read_text()
+    text = PREPARE_ROOTFS.read_text()
     for expected in (
         "python3-segno",
         "python3-pil",
@@ -168,7 +168,7 @@ def test_the_image_installs_provisioning_and_what_it_imports() -> None:
         "phrame-provision.service",
         "/opt/phrame/src",
     ):
-        assert expected in text, f"customise.sh no longer installs {expected}"
+        assert expected in text, f"prepare_rootfs.sh no longer installs {expected}"
 
 
 def test_setup_sh_installs_the_wrapper_as_well_as_the_unit() -> None:
@@ -203,5 +203,5 @@ def test_provisioning_imports_nothing_the_image_does_not_install() -> None:
     assert third_party <= SYSTEM_PACKAGES, (
         f"provisioning imports {sorted(third_party - SYSTEM_PACKAGES)}, which the "
         "image does not install for the system python; add the package to "
-        "deploy/image/customise.sh or move the code behind the venv"
+        "deploy/image/prepare_rootfs.sh or move the code behind the venv"
     )

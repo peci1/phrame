@@ -138,7 +138,7 @@ bash deploy/device/setup.sh \
     --engine-tarball deploy/device/dist/epiframe-src.tar.gz \
     --rev "${VERSION}"
 
-# Fleet configuration (hostname, Wi-Fi, centrally managed sources) is its own
+# Fleet configuration (hostname, centrally managed sources) is its own
 # signed channel, verified and applied like the application above. Best-effort:
 # a fleet-config problem must not leave the frame without an application.
 if command -v python3 >/dev/null && python3 -c 'import yaml' 2>/dev/null; then

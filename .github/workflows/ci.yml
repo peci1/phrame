@@ -49,7 +49,8 @@ jobs:
       - name: shellcheck
         run: |
           shellcheck deploy/ansible/pull.sh deploy/signing/verify.sh \
-            deploy/image/customise.sh deploy/device/setup.sh \
+            deploy/image/prepare.sh deploy/image/prepare_rootfs.sh \
+            deploy/image/prepare_boot.sh deploy/device/setup.sh \
             deploy/device/phrame-update.sh deploy/device/phrame-bootstrap.sh \
             deploy/device/phrame-ap.sh deploy/device/phrame-fim.sh \
             deploy/device/phrame-provision.sh \

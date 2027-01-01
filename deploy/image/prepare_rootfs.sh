@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
 #
-# Customise a freshly flashed Raspberry Pi OS Lite image for phrame.
+# Prepare the root filesystem of a Raspberry Pi OS Lite image for phrame.
 #
 # Run on a build host (or a Pi) against the MOUNTED ROOT PARTITION of the
 # image. It chroots into the image to create the unprivileged service user,
 # install the base packages, set the locale/timezone and point systemd at the
 # hardware watchdog, then trims the units a frame does not need and sets the
-# hostname. The boot-partition config.txt (watchdog overlay), the seeded
-# application slot and the per-device files (SSH key, input profile) are
-# handled around it -- see README.md and docs/build-image.md.
+# hostname. The boot-partition files are the sibling's job: prepare_boot.sh
+# writes the fleet-config-driven user-data / network-config and manages the
+# generated config.txt block (watchdog overlay, I2C, panel timing); the
+# seeded application slot and the per-device input profile stay manual --
+# see README.md and docs/build-image.md. prepare.sh runs both halves with
+# one command; this script is only the rootfs half.
 #
 # The same trim and hostname can be applied to a running frame (the one a
 # reflash would otherwise have to redo) with --live; everything else in the
@@ -17,31 +20,45 @@
 # The effects are confirmed on the frame Pi; this script is shellcheck-clean
 # but its runtime behaviour is hardware-verified, not host-tested.
 #
-# usage: customise.sh <mounted-image-root> [hostname]   full provision + trim
-#        customise.sh --tail <mounted-image-root> [hostname]  trim only, no provision
-#        customise.sh --live [hostname]               trim only, on the running frame
+# usage: prepare_rootfs.sh <mounted-image-root> [hostname]   full provision + trim
+#        prepare_rootfs.sh --tail <mounted-image-root> [hostname]  trim only, no provision
+#        prepare_rootfs.sh --live [hostname]               trim only, on the running frame
 set -euo pipefail
+
+# Everything below this line needs root (chroot, install, symlinks, sysctl).
+# Run it as yourself -- prepare.sh and standalone invocations both work -- and
+# the script elevates right here, so the caller's session (and its keyring,
+# which the boot half needs) is never wrapped in sudo.
+if [[ "${EUID}" -ne 0 && -z "${_PHRAME_ROOTFS_ELEVATED:-}" ]]; then
+    export _PHRAME_ROOTFS_ELEVATED=1
+    exec sudo -- "$0" "$@"
+fi
 
 LIVE=0
 TAIL_ONLY=0
-case "${1:-}" in
-    --live)
-        LIVE=1
-        TAIL_ONLY=1
-        shift
-        IMAGE_ROOT="/"
-        ;;
-    --tail)
-        TAIL_ONLY=1
-        shift
-        IMAGE_ROOT="${1:?usage: customise.sh --tail <mounted-image-root> [hostname]}"
-        shift
-        ;;
-    *)
-        IMAGE_ROOT="${1:?usage: customise.sh <mounted-image-root> [hostname] | --tail <root> [hostname] | --live [hostname]}"
-        shift
-        ;;
-esac
+while :; do
+    case "${1:-}" in
+        --live)
+            LIVE=1
+            TAIL_ONLY=1
+            shift
+            IMAGE_ROOT="/"
+            ;;
+        --tail)
+            TAIL_ONLY=1
+            shift
+            IMAGE_ROOT="${1:?usage: prepare_rootfs.sh --tail <mounted-image-root> [hostname]}"
+            shift
+            ;;
+        *)
+            break
+            ;;
+    esac
+done
+if [[ -z "${IMAGE_ROOT:-}" ]]; then
+    IMAGE_ROOT="${1:?usage: prepare_rootfs.sh <mounted-image-root> [hostname] | --tail <root> [hostname] | --live [hostname]}"
+    shift
+fi
 DEVICE_HOSTNAME="${1:-}"
 PHRAME_USER="phrame"
 PHRAME_GROUP="phrame"
@@ -51,7 +68,7 @@ WATCHDOG_SEC=15
 
 if [[ "${IMAGE_ROOT}" != "/" ]]; then
     [[ -f "${IMAGE_ROOT}/etc/os-release" ]] || {
-        echo "customise.sh: ${IMAGE_ROOT} is not a root filesystem" >&2
+        echo "prepare_rootfs.sh: ${IMAGE_ROOT} is not a root filesystem" >&2
         exit 1
     }
 fi
@@ -205,6 +222,12 @@ quiet_kernel_console() {
 # ships the bus disabled, so without this line the board is invisible and the
 # input daemon's TPhat backend dies at startup. Idempotent: uncomment the stock
 # line, or append it if the config has no such line at all.
+#
+# With prepare_boot.sh (via prepare.sh) the fleet config's boot: section
+# manages the same line inside the generated config.txt block (inserted in the
+# general section, before any [section] header, so the lines are not scoped to
+# one model); this stays the fallback for --tail/--live runs, which have no
+# fleet checkout.
 i2c_arm() {
     local file
     for file in \
@@ -244,7 +267,7 @@ sd_budget() {
     local here files
     here="$(cd "$(dirname "$0")/.." && pwd)"
     files="${here}/device/files"
-    [[ -d "${files}" ]] || { echo "customise.sh: missing ${files}" >&2; exit 1; }
+    [[ -d "${files}" ]] || { echo "prepare_rootfs.sh: missing ${files}" >&2; exit 1; }
     # 1. journald volatile + capped: the journal lives in /run, never on the card
     install -D -m 0644 "${files}/journald-volatile.conf" \
         "${IMAGE_ROOT}/etc/systemd/journald.conf.d/50-phrame-volatile.conf"
@@ -409,4 +432,9 @@ ln -sf ../phrame-provision.service \
 
 run_tail
 
-echo "==> done; remember the boot-partition config.txt and the per-device files"
+# The boot-partition half (user-data, network-config, the managed config.txt
+# block) is prepare_boot.sh's job -- here we only did the rootfs. A full
+# offline image preparation runs both via prepare.sh; the boot partition
+# needs the caller's age identity, which this script deliberately does not
+# touch (it runs as root, often inside a chroot).
+echo "==> done (root filesystem); boot-partition files: run prepare_boot.sh or prepare.sh"
