@@ -79,7 +79,7 @@ def test_the_updater_restores_the_previous_slot_on_install_failure() -> None:
     assert '-f "${PREV}/units/phrame-engine.service"' in failure_block
     # the restart list must cover every service the updater manages, fim
     # included (same conditional read of config.cfg as the health-gate path)
-    assert 'systemctl restart phrame-fim.service' in failure_block
+    assert "systemctl restart phrame-fim.service" in failure_block
 
 
 def test_the_updater_falls_back_to_a_maintenance_boot() -> None:

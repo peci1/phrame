@@ -333,9 +333,9 @@ class TestMain:
         files = {entry["path"]: entry for entry in doc["write_files"]}
         assert files[generator.MINISIGN_PUB_PATH]["content"] == MINISIGN_PUB.strip()
         # no repos: section -> no repo-pin drop-in
-        assert not any(
-            path.endswith(generator.REPOS_DROPIN_NAME) for path in files
-        ), "the drop-in must not be written when repos: is unset"
+        assert not any(path.endswith(generator.REPOS_DROPIN_NAME) for path in files), (
+            "the drop-in must not be written when repos: is unset"
+        )
 
     def test_repos_section_pins_the_repos_via_dropins(
         self, tmp_path: Path, fleet_dir: Path, monkeypatch: pytest.MonkeyPatch

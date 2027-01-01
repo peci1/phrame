@@ -23,8 +23,7 @@ def test_the_slot_content_directories_are_created() -> None:
     create = text[text.index("- name: Create the slot directory") :]
     block = create.split("\n\n")[0]
     assert "{{ phrame_release_dir }}/plugins" in block, (
-        "the slot's plugins/ directory must be created (the engine tarball "
-        "ships only epiframe/)"
+        "the slot's plugins/ directory must be created (the engine tarball ships only epiframe/)"
     )
     assert "{{ phrame_release_dir }}/src" in block, (
         "the slot's src/ directory must be created for the daemon packages"
