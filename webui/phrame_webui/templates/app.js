@@ -1066,12 +1066,20 @@
 
     // the three list areas of the tab, which the index read below fills
     const SOURCES_LIST_IDS = ["sources-list", "sources-configured", "sources-events"];
+    // whether the lists were ever filled: the first load shows a spinner,
+    // every later load dims the content already on screen instead --
+    // blanking the page would hide exactly what the owner was looking at
+    let sourcesLoaded = false;
 
     async function loadSources() {
       // the lists are read from the engine's index, which can take seconds
-      // while it converts photos: until the answer lands they wear the spinner
-      // instead of looking stale or empty
-      for (const id of SOURCES_LIST_IDS) $(id).innerHTML = loadingBox("");
+      // while it converts photos. A reload keeps the content on screen, dimmed
+      // and untappable, until the answer lands
+      for (const id of SOURCES_LIST_IDS) {
+        const box = $(id);
+        if (sourcesLoaded) box.classList.add("lists-busy");
+        else box.innerHTML = loadingBox("");
+      }
       try {
         const r = await fetch("/api/sources");
         const data = await r.json();
@@ -1087,6 +1095,7 @@
         );
         renderDriveAccount(data.drive_account || null);
         setPlayAllEnabled(Boolean(data.focus));
+        sourcesLoaded = true;
         if (data.error) setSourcesMessage(data.error, "wifi-msg-err");
         else if (data.focus)
           setSourcesMessage(
@@ -1095,11 +1104,17 @@
           );
         else setSourcesMessage(I18N.playing_all, "");
       } catch (e) {
-        // nothing loaded: the spinner must not spin forever over an error
-        for (const id of SOURCES_LIST_IDS)
-          $(id).innerHTML =
-            '<div class="evt-empty">' + I18N.connect_failed + "</div>";
+        // the spinner must not spin forever over an error, and a dimmed list
+        // must stay readable: once the lists were filled the last content
+        // stays on screen (the message line carries the failure), and only
+        // the never-filled case takes the error in place of the lists
+        if (!sourcesLoaded)
+          for (const id of SOURCES_LIST_IDS)
+            $(id).innerHTML =
+              '<div class="evt-empty">' + I18N.connect_failed + "</div>";
         setSourcesMessage(I18N.connect_failed, "wifi-msg-err");
+      } finally {
+        for (const id of SOURCES_LIST_IDS) $(id).classList.remove("lists-busy");
       }
     }
 

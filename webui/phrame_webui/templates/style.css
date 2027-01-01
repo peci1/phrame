@@ -223,6 +223,10 @@
     display: flex; align-items: center; justify-content: center; gap: 0.6rem;
     color: #9a9a9a; padding: 1.2rem 0.5rem;
   }
+  /* a list while its reload is on its way: the content stays on screen, dimmed
+     and untappable -- hiding it would hide exactly what the owner is looking
+     at (focusing an event, pressing play-all) */
+  .lists-busy { opacity: 0.45; pointer-events: none; }
   /* inside a dimmed busy button the ring keeps its contrast */
   button.busy .spinner { border-color: rgba(255, 255, 255, 0.3); border-top-color: #fff; }
 

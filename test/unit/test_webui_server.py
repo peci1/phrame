@@ -786,9 +786,12 @@ def test_the_page_carries_a_loading_spinner(indexed):
     # the two helpers the page builds on
     assert "function loadingBox(" in text
     assert "function setBusy(" in text
-    # the sources lists load behind the spinner, and an error replaces it
+    # the sources lists load behind the spinner on the first load, and a
+    # later reload dims the content on screen instead of hiding it
     assert "SOURCES_LIST_IDS" in text
-    assert '$(id).innerHTML = loadingBox("")' in text
+    assert 'box.innerHTML = loadingBox("")' in text
+    assert 'box.classList.add("lists-busy")' in text
+    assert ".lists-busy { opacity: 0.45; pointer-events: none; }" in text
     assert "the spinner must not spin forever over an error" in text
     # the Wi-Fi scan wears the spinner beside its label
     assert "loadingBox(I18N.scanning)" in text
