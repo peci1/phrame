@@ -51,6 +51,9 @@ _STRINGS: dict[str, dict[str, str]] = {
     "connected_ok": {"cs": "Připojeno", "en": "Connected"},
     "connect_failed": {"cs": "Připojení se nezdařilo", "en": "Connection failed"},
     "cancel": {"cs": "Zrušit", "en": "Cancel"},
+    # the deployed releases at the bottom of the Wi-Fi tab
+    "app_version": {"cs": "Aplikace", "en": "App"},
+    "fleet_version": {"cs": "Konfigurace", "en": "Config"},
     # -- the sources tab --
     "sources": {"cs": "Zdroje", "en": "Sources"},
     "source_count": {"cs": "{count} fotek", "en": "{count} photos"},
@@ -80,10 +83,9 @@ _STRINGS: dict[str, dict[str, str]] = {
     # the exclusion list is the one thing here written to the SD card, so a full
     # or worn card can stop it -- the owner must not be told the change worked
     "save_failed": {"cs": "Nepodařilo se uložit", "en": "Could not save"},
-    # -- the configured sources: what feeds the library, and the two forms that
-    # add another. A NAS share is installed by a root helper on the frame, so
-    # this tab is the only place the owner can bring one -- and remove it again.
-    "configured_sources": {"cs": "Složky a sdílení", "en": "Folders and shares"},
+    # -- the configured sources: the two forms that add one. A NAS share is
+    # installed by a root helper on the frame, so this tab is the only place
+    # the owner can bring one -- and remove it again.
     "no_extra_sources": {
         "cs": "Žádné další složky ani sdílení",
         "en": "No extra folders or shares",
@@ -101,7 +103,6 @@ _STRINGS: dict[str, dict[str, str]] = {
         "cs": "Frame nemá nastavený Google Drive účet – složku zatím nelze přidat.",
         "en": "This frame has no Google Drive account configured – folders cannot be added yet.",
     },
-    "google_drive": {"cs": "Google Drive", "en": "Google Drive"},
     "share_name": {"cs": "Název", "en": "Name"},
     "share_host": {"cs": "Server", "en": "Host"},
     "share_share": {"cs": "Sdílená složka", "en": "Share"},

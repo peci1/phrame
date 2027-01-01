@@ -28,6 +28,7 @@ on the next photo change, so neither needs an engine endpoint.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import sqlite3
@@ -107,6 +108,14 @@ SOURCES_SQL = """
      ORDER BY source
 """
 
+#: The engine's Google Drive source name (``epiframe.sources.drive.DRIVE_SOURCE``)
+#: and the ``source_state`` key prefix the full scan stores each configured root
+#: folder's display metadata under (name, owner, link -- what the Sources tab
+#: shows next to the folder). The engine writes them; this reads them back.
+DRIVE_SOURCE = "Drive"
+DRIVE_META_PREFIX = "meta:"
+DRIVE_META_SQL = "SELECT key, value FROM source_state WHERE source = ? AND key LIKE ?"
+
 
 @dataclass(frozen=True)
 class Source:
@@ -169,6 +178,7 @@ class Sources:
             with closing(self._connect()) as connection:
                 events = [_event(row) for row in connection.execute(EVENTS_SQL)]
                 sources = [_source(row) for row in connection.execute(SOURCES_SQL)]
+                drive_meta = self._read_drive_meta(connection)
         except sqlite3.Error as error:
             logger.info("cannot read the photo index %s: %s", self._index, error)
             return {
@@ -177,6 +187,7 @@ class Sources:
                 "total": 0,
                 "focus": self._focus_dict(),
                 "excluded": self._excluded_list(),
+                "drive_meta": {},
                 "error": str(error),
             }
         return {
@@ -185,7 +196,38 @@ class Sources:
             "total": sum(event.count for event in events),
             "focus": self._focus_dict(),
             "excluded": self._excluded_list(),
+            "drive_meta": drive_meta,
         }
+
+    @staticmethod
+    def _read_drive_meta(connection: sqlite3.Connection) -> dict[str, dict[str, str]]:
+        """The Drive folders' display metadata, by folder id.
+
+        The engine's full scan stores each configured root folder's name, owner
+        and link in the index's ``source_state`` (key ``meta:<id>``); this reads
+        them back for the Sources tab. A row that is not the JSON the engine
+        wrote is skipped, and an index without the table (or that cannot be read)
+        yields no metadata -- the extras are a convenience, so neither may take
+        the whole tab down over them.
+        """
+        meta: dict[str, dict[str, str]] = {}
+        try:
+            rows = list(connection.execute(DRIVE_META_SQL, (DRIVE_SOURCE, DRIVE_META_PREFIX + "%")))
+        except sqlite3.Error as error:
+            logger.debug("cannot read the Drive folder metadata: %s", error)
+            return meta
+        for key, value in rows:
+            folder_id = key[len(DRIVE_META_PREFIX) :]
+            try:
+                info = json.loads(value)
+            except ValueError:
+                continue
+            if isinstance(info, dict):
+                meta[folder_id] = {
+                    str(field): str(info.get(field, ""))
+                    for field in ("name", "owner_name", "owner_email", "link")
+                }
+        return meta
 
     def _connect(self) -> sqlite3.Connection:
         """A read-only connection: the engine owns the index's writes."""

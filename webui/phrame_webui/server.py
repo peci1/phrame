@@ -27,8 +27,8 @@ from plugins.phrame_common.nav import write_nav
 
 from .engine import DELAY_STEPS, SlideshowControl, interval_label
 from .i18n import LANGUAGE, format_interval, t
-from .shares import SHARE_FIELDS, ShareError, Shares
-from .sources import Sources
+from .shares import SHARE_FIELDS, ShareError, Shares, drive_folder_rows
+from .sources import DRIVE_SOURCE, Sources
 from .ui import render_page
 from .wifi import Wifi, WifiError
 
@@ -56,6 +56,13 @@ ENGINE_RETRY_SECONDS = 15.0
 # one-line message for this long, so a long engine outage does not fill the
 # journal with identical tracebacks.
 DOWN_LOG_SECONDS = 60.0
+
+# The deployed versions the Wi-Fi tab shows. The app version is the updater's
+# marker inside the release slot (PHRAME_RELEASE, a small key=value file
+# deploy/device/phrame-update.sh writes); the fleet-config version is the one
+# the applied signed fleet checkout declares in its MANIFEST.json.
+APP_RELEASE_MARKER = "/opt/phrame/current/PHRAME_RELEASE"
+FLEET_MANIFEST = "/var/lib/phrame/updater/fleet/MANIFEST.json"
 
 
 def _texts(body: dict, keys: tuple[str, ...]) -> dict[str, str] | None:
@@ -108,6 +115,36 @@ def focus_state() -> dict[str, str] | None:
     """
     focus = read_focus()
     return {"event": focus.event, "label": focus.label} if focus else None
+
+
+def app_version() -> str | None:
+    """The release version the frame runs, ``None`` off a frame.
+
+    ``PHRAME_RELEASE`` is the small key=value marker the updater writes into
+    the release slot (``deploy/device/phrame-update.sh``); ``current`` follows
+    the A/B swap, so this is the release actually being served.
+    """
+    try:
+        with open(APP_RELEASE_MARKER, encoding="utf-8") as handle:
+            for line in handle:
+                if line.startswith("version="):
+                    return line.split("=", 1)[1].strip() or None
+    except OSError:
+        pass
+    return None
+
+
+def fleet_version() -> str | None:
+    """The fleet-config release applied to this frame, ``None`` when there is
+    none -- read from the applied signed checkout's manifest (the same one
+    ``deploy/signing/verify.sh`` checked before applying it)."""
+    try:
+        with open(FLEET_MANIFEST, encoding="utf-8") as handle:
+            manifest = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    version = manifest.get("config_version")
+    return version if isinstance(version, str) and version else None
 
 
 class WebUI:
@@ -183,6 +220,10 @@ class WebUI:
             # the focus the frame is serving: an event on its own, or the
             # whole library -- what the main tab's indicator shows
             "focus": focus_state(),
+            # the deployed releases (the app and the fleet config), which the
+            # Wi-Fi tab shows at the bottom
+            "app_version": app_version(),
+            "fleet_version": fleet_version(),
         }
 
     def photo_version(self) -> float | None:
@@ -270,6 +311,34 @@ class WebUI:
                 # restart) and the owner should hear about both, not one
                 first = overview.get("error")
                 overview["error"] = f"{first}; {problem}" if first else problem
+        # The configured Drive folders as the tab shows them: a link to the
+        # cloud folder and, when a scan has described it, its name and owner
+        # (the metadata the engine stores in the index, keyed by folder id).
+        # With folders configured they *are* the Drive entry: the index's own
+        # "Drive" card is taken out of the source list and handed over as
+        # ``drive_source`` so the page folds its count and date range into the
+        # folder rows -- one Drive entry on screen, not two.
+        folders = overview.pop("drive_folders", None)
+        meta = overview.pop("drive_meta", None)
+        rows = drive_folder_rows(
+            folders if isinstance(folders, list) else [],
+            meta if isinstance(meta, dict) else {},
+        )
+        overview["drive_folders"] = rows
+        drive: dict[str, object] | None = None
+        sources = overview.get("sources")
+        if rows and isinstance(sources, list):
+            drive = next(
+                (
+                    source
+                    for source in sources
+                    if isinstance(source, dict) and source.get("name") == DRIVE_SOURCE
+                ),
+                None,
+            )
+            if drive is not None:
+                overview["sources"] = [source for source in sources if source is not drive]
+        overview["drive_source"] = drive
         return overview
 
     def shares_manager(self) -> Shares | None:

@@ -49,8 +49,9 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import subprocess
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Protocol
 
 from smb.phrame_smb import entries
@@ -455,3 +456,68 @@ def _clean_folder(folder: str) -> str:
             what = "a comma" if forbidden == "," else "a line break"
             raise ShareError(f"a folder must not contain {what}")
     return text
+
+
+#: The shapes of a Google Drive folder link, mirroring the engine's
+#: ``epiframe.sources.drive.LINK_PATTERN``: ``.../drive/folders/<id>``,
+#: ``.../drive/u/0/folders/<id>`` or ``...?id=<id>``. The engine stays the
+#: authority on what a folder id may *be* (it validates on add); these patterns
+#: only pick the id out of a value the Sources tab is showing, so a mismatch
+#: costs a missing metadata lookup, never a wrong folder.
+_FOLDER_LINK = re.compile(r"/folders/([^/?#]+)|[?&]id=([^&#]+)")
+_FOLDER_ID = re.compile(r"[A-Za-z0-9_-]{10,}")
+#: The link of a folder when only its id is known (no metadata yet).
+_DRIVE_FOLDER_URL = "https://drive.google.com/drive/folders/"
+
+
+def drive_folder_id(value: str) -> str:
+    """The folder id of a Drive folder id or link, or ``""`` when not readable.
+
+    Best effort, for looking a configured folder up in the metadata the engine
+    stored (which is keyed by id): a value that is already an id is returned as
+    is, a link has its id picked out, and anything else reads as ``""``.
+    """
+    text = (value or "").strip()
+    match = _FOLDER_LINK.search(text)
+    candidate = (match.group(1) or match.group(2)) if match else text
+    return candidate if _FOLDER_ID.fullmatch(candidate) else ""
+
+
+def drive_folder_link(folder: str, info: Mapping[str, str] | None) -> str:
+    """The cloud address of a Drive folder: its link, else one built from its id.
+
+    The engine records the folder's ``webViewLink`` during a scan; a folder that
+    has not been scanned yet (or whose metadata could not be read) still gets a
+    working link built from its id, so the Sources tab can always lead to it.
+    """
+    link = str((info or {}).get("link") or "").strip()
+    if link:
+        return link
+    folder_id = drive_folder_id(folder)
+    return _DRIVE_FOLDER_URL + folder_id if folder_id else ""
+
+
+def drive_folder_rows(
+    folders: Sequence[str], meta: Mapping[str, Mapping[str, str]]
+) -> list[dict[str, str]]:
+    """The configured Drive folders as the Sources tab shows them.
+
+    Each row carries the folder's cloud *link*, its *name* and *owner* (from the
+    metadata the engine stored during a scan, keyed by folder id), and the raw
+    configured value under ``folder`` -- what the remove request sends back, so
+    the engine matches the very entry the owner configured. A folder the scan
+    has not described yet simply shows without its name and owner.
+    """
+    rows: list[dict[str, str]] = []
+    for folder in folders:
+        info = meta.get(drive_folder_id(folder), {})
+        rows.append(
+            {
+                "folder": folder,
+                "link": drive_folder_link(folder, info),
+                "name": str(info.get("name") or ""),
+                "owner_name": str(info.get("owner_name") or ""),
+                "owner_email": str(info.get("owner_email") or ""),
+            }
+        )
+    return rows

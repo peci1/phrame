@@ -30,6 +30,20 @@ def test_the_hide_and_show_controls_are_translated():
     assert t("showing_again", event="Martin") == "Ukazuje se znovu: Martin"
 
 
+def test_the_version_labels_are_translated():
+    """The Wi-Fi tab names both deployed releases in the reader's language --
+    and the page's I18N bundle has to pass them to the JavaScript, or the tab
+    would silently read undefined."""
+    assert t("app_version") == "Aplikace"
+    assert t("fleet_version") == "Konfigurace"
+    assert t("app_version", "en") == "App"
+    assert t("fleet_version", "en") == "Config"
+    for language, app, fleet in (("cs", "Aplikace", "Konfigurace"), ("en", "App", "Config")):
+        page = render_page(language)
+        assert app in page, f"{language} page lacks the app-version label"
+        assert fleet in page, f"{language} page lacks the fleet-version label"
+
+
 def test_czech_is_the_default_language():
     assert t("previous") == "Předchozí"
     assert t("next") == "Další"

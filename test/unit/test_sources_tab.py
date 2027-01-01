@@ -13,6 +13,7 @@ from __future__ import annotations
 import random
 import sqlite3
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import cast
 
 import pytest
@@ -108,6 +109,94 @@ def test_one_card_per_source_with_its_span(sources) -> None:
 
 def test_the_total_is_the_whole_library(sources) -> None:
     assert sources.overview()["total"] == len(ROWS)
+
+
+# -- the Drive folders' display metadata (link, name, owner) ------------------
+# The engine's full scan records each configured Drive folder's name, owner and
+# cloud link in the index's ``source_state``; the tab reads them back so a
+# folder is shown as what it is, with a link out to Google Drive.
+
+
+def _index_with_drive_meta(tmp_path, rows) -> Path:
+    """An index carrying ``source_state`` rows (source, key, value)."""
+    import json as _json
+    import sqlite3 as _sqlite3
+
+    path = tmp_path / "photos.db"
+    with _sqlite3.connect(path) as connection:
+        connection.executescript(SCHEMA)
+        connection.execute(
+            "CREATE TABLE source_state ("
+            " source TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL,"
+            " PRIMARY KEY (source, key))"
+        )
+        connection.executemany(
+            "INSERT INTO source_state (source, key, value) VALUES (?, ?, ?)",
+            [
+                (source, key, _json.dumps(value) if not isinstance(value, str) else value)
+                for source, key, value in rows
+            ],
+        )
+    return path
+
+
+def test_drive_folder_metadata_is_read_for_the_tab(tmp_path, monkeypatch) -> None:
+    from webui.phrame_webui.sources import Sources
+
+    path = _index_with_drive_meta(
+        tmp_path,
+        [
+            (
+                "Drive",
+                "meta:1AbCdEf",
+                {
+                    "name": "Cesta",
+                    "owner_name": "Alena",
+                    "owner_email": "alena@example.com",
+                    "link": "https://drive.google.com/drive/folders/1AbCdEf",
+                },
+            )
+        ],
+    )
+    monkeypatch.setenv("PHRAME_EVENT_FOCUS", str(tmp_path / "focus.json"))
+    monkeypatch.setenv("PHRAME_EXCLUDED_EVENTS", str(tmp_path / "excluded.json"))
+    assert Sources(path).overview()["drive_meta"] == {
+        "1AbCdEf": {
+            "name": "Cesta",
+            "owner_name": "Alena",
+            "owner_email": "alena@example.com",
+            "link": "https://drive.google.com/drive/folders/1AbCdEf",
+        }
+    }
+
+
+def test_unreadable_and_foreign_metadata_rows_are_skipped(tmp_path, monkeypatch) -> None:
+    """One bad record must not take the tab down, and another source's rows are
+    not this source's; the readable one still comes through, with empty extras
+    for the fields it did not carry."""
+    from webui.phrame_webui.sources import Sources
+
+    path = _index_with_drive_meta(
+        tmp_path,
+        [
+            ("Drive", "meta:good", {"name": "Good"}),
+            ("Drive", "meta:bad", "not json at all"),
+            ("Local", "meta:foreign", {"name": "Not drive"}),
+        ],
+    )
+    monkeypatch.setenv("PHRAME_EVENT_FOCUS", str(tmp_path / "focus.json"))
+    monkeypatch.setenv("PHRAME_EXCLUDED_EVENTS", str(tmp_path / "excluded.json"))
+    assert Sources(path).overview()["drive_meta"] == {
+        "good": {"name": "Good", "owner_name": "", "owner_email": "", "link": ""}
+    }
+
+
+def test_an_index_without_the_state_table_still_opens(sources) -> None:
+    """The metadata is a convenience: an index without ``source_state`` yields no
+    extras rather than a broken tab."""
+    overview = sources.overview()
+    assert overview["drive_meta"] == {}
+    assert "error" not in overview
 
 
 def test_a_duplicate_is_counted_once(tmp_path, monkeypatch) -> None:
@@ -327,8 +416,9 @@ def test_prev_walks_back_inside_the_focus() -> None:
     assert stepped_back(policy) == "Martin/img_00.jpg"
     # ... and at the event's first photo, prev stays on it rather than leaving
     # the focused event
-    assert policy.previous() is not None
-    assert policy.previous().id == "Martin/img_00.jpg"
+    stepped = policy.previous()
+    assert stepped is not None
+    assert stepped.id == "Martin/img_00.jpg"
     # stepping forward again replays what prev stepped over
     assert shown(policy) == "Martin/img_01.jpg"
 

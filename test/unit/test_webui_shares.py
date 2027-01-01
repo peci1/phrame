@@ -294,3 +294,68 @@ def test_a_restarting_engine_leaves_the_tab_usable() -> None:
     assert reported["shares"] == []
     assert reported["drive_folders"] == []
     assert reported["drive"] is False
+
+
+# -- the Drive folders as the tab shows them (link, name, owner) --------------
+
+
+def test_a_folder_id_is_read_from_an_id_or_a_link() -> None:
+    from webui.phrame_webui.shares import drive_folder_id
+
+    assert drive_folder_id("1AbCdEf_123456789") == "1AbCdEf_123456789"
+    assert (
+        drive_folder_id("https://drive.google.com/drive/folders/1AbCdEf_123456789")
+        == "1AbCdEf_123456789"
+    )
+    assert (
+        drive_folder_id("https://drive.google.com/drive/u/0/folders/1AbCdEf_123456789#x")
+        == "1AbCdEf_123456789"
+    )
+    assert (
+        drive_folder_id("https://drive.google.com/open?id=1AbCdEf_123456789&authuser=0")
+        == "1AbCdEf_123456789"
+    )
+    # not an id and not a folder link: nothing to look up
+    assert drive_folder_id("") == ""
+    assert drive_folder_id("short") == ""
+
+
+def test_a_folder_link_is_the_recorded_one_or_built_from_the_id() -> None:
+    from webui.phrame_webui.shares import drive_folder_link
+
+    recorded = "https://drive.google.com/drive/folders/1AbCdEf_123456789?usp=drivesdk"
+    assert drive_folder_link("1AbCdEf_123456789", {"link": recorded}) == recorded
+    # a folder the scan has not described yet still gets a working link
+    assert (
+        drive_folder_link("1AbCdEf_123456789", None)
+        == "https://drive.google.com/drive/folders/1AbCdEf_123456789"
+    )
+    # a value that is neither a link nor a readable id gives nothing
+    assert drive_folder_link("not a folder", None) == ""
+
+
+def test_the_configured_folders_carry_their_link_name_and_owner() -> None:
+    from webui.phrame_webui.shares import drive_folder_rows
+
+    meta = {
+        "1AbCdEf_123456789": {
+            "name": "Cesta",
+            "owner_name": "Alena",
+            "owner_email": "alena@example.com",
+            "link": "https://drive.google.com/drive/folders/1AbCdEf_123456789",
+        }
+    }
+    rows = drive_folder_rows(["1AbCdEf_123456789", "unscanned-folder-id"], meta)
+    assert rows[0] == {
+        "folder": "1AbCdEf_123456789",
+        "link": "https://drive.google.com/drive/folders/1AbCdEf_123456789",
+        "name": "Cesta",
+        "owner_name": "Alena",
+        "owner_email": "alena@example.com",
+    }
+    # an unscanned folder keeps its raw value (for the remove request) and a
+    # link built from its id, but no name or owner
+    assert rows[1]["folder"] == "unscanned-folder-id"
+    assert rows[1]["link"] == "https://drive.google.com/drive/folders/unscanned-folder-id"
+    assert rows[1]["name"] == ""
+    assert rows[1]["owner_name"] == ""

@@ -1,10 +1,10 @@
 """The single-page web UI, rendered per language.
 
-A phone-first page with three tabs. **Photos** (the default): the current photo
+A phone-first page with four tabs. **Photos** (the default): the current photo
 fills the screen with previous / play-pause / next / interval controls and swipe
-navigation. **Wi-Fi**: the current connection and the networks in range, with a
-connect form. **Sources**: what feeds the library and the indexed events, with
-one tap to show just one event. Every user-visible string comes from
+navigation. **Events**: the indexed events, one tap to show just one event.
+**Sources**: what feeds the library. **Wi-Fi**: the current connection and the
+networks in range, with a connect form. Every user-visible string comes from
 :mod:`.i18n` (the page is Czech on the frame); the JavaScript gets the translated
 strings as a JSON object.
 
@@ -164,6 +164,10 @@ _TEMPLATE = """<!DOCTYPE html>
   }
   .src-name { font-size: 1.05rem; }
   .src-detail { color: #9a9a9a; font-size: 0.9rem; margin-top: 0.2rem; }
+  /* a configured Drive folder links to its cloud folder; the link carries the
+     folder's name and is the way out to Google Drive */
+  .src-name a { color: #4a9eff; text-decoration: none; overflow-wrap: anywhere; }
+  .src-name a:active { text-decoration: underline; }
   /* one row per event: the name and how much of the library it holds, with the
      whole row being the tap target that plays just this event */
   .evt-row {
@@ -195,10 +199,17 @@ _TEMPLATE = """<!DOCTYPE html>
   /* a hidden event stays listed -- dimmed, and only offered back */
   .evt-row.hidden { opacity: 0.45; }
   #sources-excluded .evt-name { font-size: 1rem; }
-  /* the configured folders and shares. A share added from the phone has to be
-     removable from the phone, so every row carries its own control. */
-  #sources-configured .src-card { display: flex; align-items: center; gap: 0.6rem; }
-  #sources-configured .src-card > div { flex: 1 1 auto; overflow-wrap: anywhere; }
+  /* the source rows: an indexed source, a configured folder or a share. The
+     type icon sits on the left; a share added from the phone has to be
+     removable from the phone, so every configured row carries its control. */
+  #sources-list .src-card, #sources-configured .src-card {
+    display: flex; align-items: center; gap: 0.6rem;
+  }
+  #sources-list .src-card > div, #sources-configured .src-card > div {
+    flex: 1 1 auto; overflow-wrap: anywhere;
+  }
+  .src-icon { flex: 0 0 auto; display: inline-flex; }
+  .src-icon svg { width: 1.25rem; height: 1.25rem; }
   .src-remove {
     flex: 0 0 auto; padding: 0.4rem 0.75rem; font-size: 0.9rem; background: #2c2c2c;
     color: #fff; border: 0; border-radius: 8px; cursor: pointer;
@@ -236,11 +247,13 @@ _TEMPLATE = """<!DOCTYPE html>
 </style>
 </head>
 <body>
+  <!-- the tab order is the owner's: the library first (photos, then the
+       events to narrow it), the plumbing (sources, Wi-Fi) last -->
   <div id="tabs">
     <button id="tab-photos" class="active">__PHOTOS__</button>
-    <button id="tab-wifi">__WIFI__</button>
-    <button id="tab-sources">__SOURCES__</button>
     <button id="tab-events">__EVENTS__</button>
+    <button id="tab-sources">__SOURCES__</button>
+    <button id="tab-wifi">__WIFI__</button>
   </div>
 
   <div id="photos-view" class="view active">
@@ -329,17 +342,20 @@ _TEMPLATE = """<!DOCTYPE html>
     </div>
     <div id="wifi-message"></div>
     <button id="wifi-rescan">__RESCAN__</button>
+    <!-- the deployed releases (the app and the fleet config), filled by
+         renderVersions() from /api/state; hidden off a frame -->
+    <div id="wifi-version" class="wifi-ip"></div>
   </div>
 
   <!-- what feeds the library, and the indexed structure: pick one event to see
-       just its photos (the frame carries on with the rest when it runs out) -->
+       just its photos (the frame carries on with the rest when it runs out).
+       No section captions: every source row wears a type icon on the left
+       (folder / NAS share / Drive) that says what it is. The configured folders
+       and shares are removable from here -- a share is installed by a root
+       helper on the frame, so this tab is the only place the owner can add
+       one. -->
   <div id="sources-view" class="view">
-    <div class="wifi-title">__SOURCES__</div>
     <div id="sources-list"></div>
-    <!-- the extra folders and shares the engine indexes, each removable from
-         here. A share is installed by a root helper on the frame, so this tab is
-         the only place the owner can add one. -->
-    <div class="wifi-title">__CONFIGURED_SOURCES__</div>
     <div id="sources-configured"></div>
     <div id="sources-add-buttons">
       <button id="sources-add-share">__ADD_SHARE__</button>
@@ -429,16 +445,35 @@ _TEMPLATE = """<!DOCTYPE html>
       } catch (e) { return { ok: false, data: null }; }
     }
 
+    // A date the way the page shows it: the page's language, date only. The
+    // index stores ISO date-times ("2005-06-05T17:23:00"); the owner wants
+    // "5. 6. 2005", not a raw string with a time in it. Only the date part is
+    // read -- as local calendar parts, so the phone's time zone can never
+    // shift the day -- and a value that is not a date is shown as it is.
+    const DATE_FORMAT = (() => {
+      try {
+        return new Intl.DateTimeFormat(document.documentElement.lang || undefined, {
+          dateStyle: "medium",
+        });
+      } catch (e) { return null; }
+    })();
+    function formatDate(iso) {
+      if (!iso) return "";
+      const m = /^([0-9]{4})-([0-9]{2})-([0-9]{2})/.exec(iso);
+      if (!m || !DATE_FORMAT) return iso;
+      return DATE_FORMAT.format(new Date(+m[1], +m[2] - 1, +m[3]));
+    }
+
     // ---- tabs ----
     function showTab(name) {
-      for (const tab of ["photos", "wifi", "sources", "events"]) {
+      for (const tab of ["photos", "events", "sources", "wifi"]) {
         $("tab-" + tab).classList.toggle("active", name === tab);
         $(tab + "-view").classList.toggle("active", name === tab);
       }
       if (name === "wifi") loadWifi();
       if (name === "sources" || name === "events") loadSources();
     }
-    for (const tab of ["photos", "wifi", "sources", "events"]) {
+    for (const tab of ["photos", "events", "sources", "wifi"]) {
       $("tab-" + tab).addEventListener("click", () => showTab(tab));
     }
 
@@ -525,6 +560,7 @@ _TEMPLATE = """<!DOCTYPE html>
         if (typeof s.interval === "number") intervalSelect.value = String(s.interval);
         if (s.event !== undefined) setCurrentEvent(s.event);
         if (s.focus !== undefined) setPlayMode(s.focus);
+        renderVersions(s);
         if (force || s.photo_version !== photoVersion) {
           if (s.photo_version !== null && s.photo_version !== undefined) setPhoto(s.photo_version);
           else showNotice(I18N.no_photo);
@@ -660,6 +696,17 @@ _TEMPLATE = """<!DOCTYPE html>
     // the scanned network's SECURITY field: it decides the key management the
     // profile gets, so an open network is not written as a PSK one
     let selectedSecurity = "";
+
+    // the deployed releases (the app and the fleet config) at the bottom of
+    // the tab; hidden when neither is known (a dev machine off a frame)
+    function renderVersions(s) {
+      const el = $("wifi-version");
+      const parts = [];
+      if (s.app_version) parts.push(I18N.app_version + " " + s.app_version);
+      if (s.fleet_version) parts.push(I18N.fleet_version + " " + s.fleet_version);
+      el.textContent = parts.join(" · ");
+      el.style.display = parts.length ? "block" : "none";
+    }
 
     function renderWifiStatus(status) {
       const el = $("wifi-current");
@@ -816,10 +863,62 @@ _TEMPLATE = """<!DOCTYPE html>
       el.className = cls;
     }
 
-    function renderSourceList(sources) {
+    // The type icon on the left of every source row: a folder for a local
+    // source, a server for a NAS share, the Drive mark for Google Drive.
+    // Embedded so the page stays one self-contained file (the server serves no
+    // static files): the folder and server marks are Tabler Icons (MIT,
+    // tabler.io), the Drive mark is Simple Icons (CC0, simpleicons.org).
+    const SOURCE_ICONS = {
+      local:
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"' +
+        ' fill="none" stroke="currentColor" stroke-width="2"' +
+        ' stroke-linecap="round" stroke-linejoin="round">' +
+        '<path d="M5 4h4l3 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-14' +
+        'a2 2 0 0 1 -2 -2v-11a2 2 0 0 1 2 -2"/></svg>',
+      samba:
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"' +
+        ' fill="none" stroke="currentColor" stroke-width="2"' +
+        ' stroke-linecap="round" stroke-linejoin="round">' +
+        '<path d="M3 7a3 3 0 0 1 3 -3h12a3 3 0 0 1 3 3v2a3 3 0 0 1 -3 3h-12' +
+        'a3 3 0 0 1 -3 -3v-2"/>' +
+        '<path d="M3 15a3 3 0 0 1 3 -3h12a3 3 0 0 1 3 3v2a3 3 0 0 1 -3 3h-12' +
+        'a3 3 0 0 1 -3 -3l0 -2"/><path d="M7 8l0 .01"/>' +
+        '<path d="M7 16l0 .01"/></svg>',
+      drive:
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"' +
+        ' fill="currentColor"><path d="M12.01 1.485c-2.082 0-3.754.02-3.743.047' +
+        '.01.02 1.708 3.001 3.774 6.62l3.76 6.574h3.76c2.081 0 3.753-.02' +
+        ' 3.742-.047-.005-.02-1.708-3.001-3.775-6.62l-3.76-6.574zm-4.76 1.73' +
+        'a789.828 789.861 0 0 0-3.63 6.319L0 15.868l1.89 3.298 1.885 3.297' +
+        ' 3.62-6.335 3.618-6.33-1.88-3.287C8.1 4.704 7.255 3.22 7.25 3.214' +
+        'zm2.259 12.653-.203.348c-.114.198-.96 1.672-1.88 3.287a423.93 423.948' +
+        ' 0 0 1-1.698 2.97c-.01.026 3.24.042 7.222.042h7.244l1.796-3.157' +
+        'c.992-1.734 1.85-3.23 1.906-3.323l.104-.167h-7.249z"/></svg>',
+    };
+
+    function sourceIcon(kind) {
+      const span = document.createElement("span");
+      span.className = "src-icon";
+      span.setAttribute("aria-hidden", "true");
+      span.innerHTML = SOURCE_ICONS[kind] || SOURCE_ICONS.local;
+      return span;
+    }
+
+    // The source name alone says the type: ``Drive`` is the engine's cloud
+    // source, ``Local`` the primary folder, and any other name an extra local
+    // folder -- and the only extra local folders a frame has are SMB shares.
+    function sourceKind(name) {
+      if (name === "Drive") return "drive";
+      return name === "Local" ? "local" : "samba";
+    }
+
+    // ``driveFolded``: the configured Drive folders carry the Drive entry (see
+    // renderConfiguredSources), so an index that only holds Drive photos leaves
+    // this list empty -- and "nothing indexed yet" would then be a lie.
+    function renderSourceList(sources, driveFolded) {
       const box = $("sources-list");
       box.innerHTML = "";
-      if (!sources || sources.length === 0) {
+      if ((!sources || sources.length === 0) && !driveFolded) {
         const empty = document.createElement("div");
         empty.className = "evt-empty";
         empty.textContent = I18N.no_sources;
@@ -829,10 +928,12 @@ _TEMPLATE = """<!DOCTYPE html>
       for (const source of sources) {
         const card = document.createElement("div");
         card.className = "src-card";
+        card.appendChild(sourceIcon(sourceKind(source.name)));
+        const info = document.createElement("div");
         const name = document.createElement("div");
         name.className = "src-name";
         name.textContent = source.name;
-        card.appendChild(name);
+        info.appendChild(name);
         const detail = document.createElement("div");
         detail.className = "src-detail";
         detail.textContent = I18N.source_count.replace(
@@ -842,10 +943,11 @@ _TEMPLATE = """<!DOCTYPE html>
           detail.textContent +=
             " · " +
             I18N.source_range
-              .replace("{oldest}", source.oldest)
-              .replace("{newest}", source.newest || "");
+              .replace("{oldest}", formatDate(source.oldest))
+              .replace("{newest}", formatDate(source.newest || ""));
         }
-        card.appendChild(detail);
+        info.appendChild(detail);
+        card.appendChild(info);
         box.appendChild(card);
       }
     }
@@ -997,12 +1099,15 @@ _TEMPLATE = """<!DOCTYPE html>
     // two declarations of one name in a single script silently shadow each other
     // -- the last one wins, so the Wi-Fi list would have been drawn by this
     // function instead. ``test_no_js_function_is_declared_twice`` pins that.
-    function renderConfiguredSources(shares, folders) {
+    // ``drive`` is the index's Drive entry (count and date range), handed over
+    // by the server because the Drive source card itself is folded into the
+    // folder rows: one Drive entry on screen, not one per layer.
+    function renderConfiguredSources(shares, folders, drive) {
       const box = $("sources-configured");
       box.innerHTML = "";
       const list = shares || [];
-      const drive = folders || [];
-      if (list.length === 0 && drive.length === 0) {
+      const driveFolders = folders || [];
+      if (list.length === 0 && driveFolders.length === 0) {
         const empty = document.createElement("div");
         empty.className = "evt-empty";
         empty.textContent = I18N.no_extra_sources;
@@ -1010,13 +1115,32 @@ _TEMPLATE = """<!DOCTYPE html>
         return;
       }
       for (const share of list) box.appendChild(shareCard(share));
-      if (drive.length) {
-        const title = document.createElement("div");
-        title.className = "wifi-section";
-        title.textContent = I18N.google_drive;
-        box.appendChild(title);
+      // several folders: a photo's recorded path is relative to its own root,
+      // so the index cannot tell which folder a photo came from -- the source's
+      // totals travel on a plain line of their own, not on a caption
+      if (driveFolders.length > 1 && drive) {
+        const totalsLine = document.createElement("div");
+        totalsLine.className = "wifi-section";
+        totalsLine.textContent = driveTotals(drive);
+        box.appendChild(totalsLine);
       }
-      for (const folder of drive) box.appendChild(folderCard(folder));
+      // a single folder is the whole source: its card carries the count and
+      // the date range too, so nothing is left on a separate Drive row
+      const totals = driveFolders.length === 1 ? drive : null;
+      for (const folder of driveFolders) box.appendChild(folderCard(folder, totals));
+    }
+
+    // "1425 photos · 5. 5. 2018 – 28. 12. 2026" (localized, date only) -- the
+    // source card's detail line
+    function driveTotals(source) {
+      let text = I18N.source_count.replace("{count}", String(source.count));
+      if (source.oldest)
+        text +=
+          " · " +
+          I18N.source_range
+            .replace("{oldest}", formatDate(source.oldest))
+            .replace("{newest}", formatDate(source.newest || ""));
+      return text;
     }
 
     // The docs snippet of the add-folder form: a folder only shows up once it
@@ -1043,6 +1167,7 @@ _TEMPLATE = """<!DOCTYPE html>
     function shareCard(share) {
       const card = document.createElement("div");
       card.className = "src-card";
+      card.appendChild(sourceIcon("samba"));
       const info = document.createElement("div");
       const name = document.createElement("div");
       name.className = "src-name";
@@ -1067,20 +1192,43 @@ _TEMPLATE = """<!DOCTYPE html>
       return card;
     }
 
-    function folderCard(folder) {
+    function folderCard(row, totals) {
       const card = document.createElement("div");
       card.className = "src-card";
+      card.appendChild(sourceIcon("drive"));
       const info = document.createElement("div");
       const name = document.createElement("div");
       name.className = "src-name";
-      // a folder is known by the id or by the link the owner pasted
-      name.textContent = folder;
+      // a folder is known by the id or by the link the owner pasted; when the
+      // frame has a cloud link for it, the name leads there
+      const label = row.name || row.folder;
+      if (row.link) {
+        const link = document.createElement("a");
+        link.href = row.link;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.textContent = label;
+        name.appendChild(link);
+      } else {
+        name.textContent = label;
+      }
       info.appendChild(name);
+      // who the folder belongs to, on the same line as the name; the count and
+      // date range stay on their own line when this is the only configured
+      // folder and so carries the whole source's totals
+      const owner = row.owner_name || row.owner_email;
+      if (owner) name.appendChild(document.createTextNode(" · " + owner));
+      if (totals) {
+        const detail = document.createElement("div");
+        detail.className = "src-detail";
+        detail.textContent = driveTotals(totals);
+        info.appendChild(detail);
+      }
       card.appendChild(info);
       card.appendChild(
         removeButton(
-          () => removeFolder(folder),
-          I18N.confirm_remove_folder.replace("{folder}", folder)
+          () => removeFolder(row.folder),
+          I18N.confirm_remove_folder.replace("{folder}", label)
         )
       );
       return card;
@@ -1192,10 +1340,14 @@ _TEMPLATE = """<!DOCTYPE html>
         const r = await fetch("/api/sources");
         const data = await r.json();
         sourcesData = data;
-        renderSourceList(data.sources || []);
+        renderSourceList(data.sources || [], Boolean((data.drive_folders || []).length));
         renderEvents(data.events || [], data.focus || null, data.excluded || []);
         renderExcluded(data.excluded || []);
-        renderConfiguredSources(data.shares || [], data.drive_folders || []);
+        renderConfiguredSources(
+          data.shares || [],
+          data.drive_folders || [],
+          data.drive_source || null
+        );
         renderDriveAccount(data.drive_account || null);
         setPlayAllEnabled(Boolean(data.focus));
         if (data.error) setSourcesMessage(data.error, "wifi-msg-err");
@@ -1267,6 +1419,8 @@ def render_page(language: str = LANGUAGE) -> str:
         "connecting": t("connecting", language),
         "connected_ok": t("connected_ok", language),
         "connect_failed": t("connect_failed", language),
+        "app_version": t("app_version", language),
+        "fleet_version": t("fleet_version", language),
         "source_count": t("source_count", language),
         "source_range": t("source_range", language),
         "no_sources": t("no_sources", language),
@@ -1283,7 +1437,6 @@ def render_page(language: str = LANGUAGE) -> str:
         "showing_again": t("showing_again", language),
         "save_failed": t("save_failed", language),
         "no_extra_sources": t("no_extra_sources", language),
-        "google_drive": t("google_drive", language),
         "remove_source": t("remove_source", language),
         "confirm_remove_share": t("confirm_remove_share", language),
         "confirm_remove_folder": t("confirm_remove_folder", language),
@@ -1309,7 +1462,6 @@ def render_page(language: str = LANGUAGE) -> str:
         .replace("__MODE_ALL__", t("mode_all", language))
         .replace("__MODE_EVENT__", t("mode_event", language))
         .replace("__HIDDEN_EVENTS__", t("hidden_events", language))
-        .replace("__CONFIGURED_SOURCES__", t("configured_sources", language))
         .replace("__ADD_SHARE__", t("add_share", language))
         .replace("__ADD_DRIVE__", t("add_drive", language))
         .replace("__SHARE_NAME__", t("share_name", language))

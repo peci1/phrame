@@ -153,6 +153,7 @@ def test_page_is_czech_html(running):
     assert "Další" in text
     assert "Wi-Fi" in text  # the Wi-Fi tab
     assert "Fotky" in text
+    assert 'id="wifi-version"' in text  # the deployed-releases line
 
 
 def test_state(running):
@@ -173,6 +174,44 @@ def test_state_reports_the_engine_pause_and_the_interval_steps(running):
     assert state["paused"] is True
     assert [item["seconds"] for item in state["intervals"]] == [2, 5, 15, 60, 300, 3600]
     assert state["intervals"][-1]["label"] == "1 h"
+
+
+def test_state_reports_the_deployed_versions(running, tmp_path, monkeypatch):
+    """The Wi-Fi tab shows which releases the frame runs, so the owner sees at
+    a glance what it is on: the app version from the updater's marker inside
+    the release slot, and the fleet-config version from the applied fleet
+    checkout's manifest."""
+    import webui.phrame_webui.server as server_mod
+
+    marker = tmp_path / "PHRAME_RELEASE"
+    marker.write_text("version=v1.7.0\ncommit=d4d8a3e\n", encoding="utf-8")
+    manifest = tmp_path / "MANIFEST.json"
+    manifest.write_text(json.dumps({"config_version": "v1.7.0"}), encoding="utf-8")
+    monkeypatch.setattr(server_mod, "APP_RELEASE_MARKER", str(marker))
+    monkeypatch.setattr(server_mod, "FLEET_MANIFEST", str(manifest))
+
+    _fake, _wifi, base = running
+    _status, body, _type = get(base + "/api/state")
+    state = json.loads(body)
+    assert state["app_version"] == "v1.7.0"
+    assert state["fleet_version"] == "v1.7.0"
+
+
+def test_versions_are_absent_off_a_frame(running, tmp_path, monkeypatch):
+    """No marker and no fleet checkout (a dev machine) means no version line,
+    never an error -- and a garbage manifest is read as none, not a crash."""
+    import webui.phrame_webui.server as server_mod
+
+    garbage = tmp_path / "MANIFEST.json"
+    garbage.write_text("not json", encoding="utf-8")
+    monkeypatch.setattr(server_mod, "APP_RELEASE_MARKER", str(tmp_path / "nope"))
+    monkeypatch.setattr(server_mod, "FLEET_MANIFEST", str(garbage))
+
+    _fake, _wifi, base = running
+    _status, body, _type = get(base + "/api/state")
+    state = json.loads(body)
+    assert state["app_version"] is None
+    assert state["fleet_version"] is None
 
 
 def test_a_restarting_engine_does_not_break_the_page(tmp_path):
@@ -746,6 +785,74 @@ def test_the_page_offers_the_events_order_toggle(indexed):
     assert text.index('id="sort-name"') < text.index('id="sources-events"')
 
 
+def test_the_page_folds_the_drive_source_into_the_folder_rows(indexed):
+    """The unified row: the page hands the index's Drive entry to the configured
+    sources renderer -- which draws the count and date range on the folder card
+    (or the section, with several folders) -- instead of listing it twice."""
+    _status, body, _type = get(indexed.base + "/")
+    text = body.decode("utf-8")
+    assert "data.drive_source || null" in text
+    assert "function driveTotals" in text
+
+
+def test_the_page_wears_a_type_icon_per_source_and_no_section_captions(indexed):
+    """Every source row wears its type icon on the left -- folder for local,
+    server for a share, the Drive mark for Drive -- and the section captions
+    ("Sources", "Folders and shares", "Google Drive") are gone: the icons say
+    what each row is. The folder's owner sits on the same line as its name."""
+    _status, body, _type = get(indexed.base + "/")
+    text = body.decode("utf-8")
+    # the three embedded marks and their consumers
+    assert "const SOURCE_ICONS" in text
+    assert "sourceIcon(sourceKind(source.name))" in text  # indexed sources
+    assert 'sourceIcon("samba")' in text  # share cards
+    assert 'sourceIcon("drive")' in text  # folder cards
+    # the captions are gone: no template token, no bundle key, no JS use
+    assert "__CONFIGURED_SOURCES__" not in text
+    assert '"configured_sources"' not in text
+    assert '"google_drive"' not in text
+    assert "I18N.google_drive" not in text
+    # the owner rides on the name's line, the totals stay on their own
+    assert 'createTextNode(" · " + owner)' in text
+    assert "Folders and shares" not in text
+    assert "Složky a sdílení" not in text
+
+
+def test_the_tabs_run_photos_events_sources_wifi(indexed):
+    """The tab order is the owner's: the library first (photos, then the events
+    to narrow it), the plumbing (sources, Wi-Fi) last."""
+    _status, body, _type = get(indexed.base + "/")
+    text = body.decode("utf-8")
+    order = [
+        text.index('id="tab-photos"'),
+        text.index('id="tab-events"'),
+        text.index('id="tab-sources"'),
+        text.index('id="tab-wifi"'),
+    ]
+    assert order == sorted(order)
+    # the JS follows the same order, so the click wiring matches the bar
+    assert '["photos", "events", "sources", "wifi"]' in text
+
+
+def test_dates_render_localized_and_date_only(indexed):
+    """The page shows dates in the page's language, date only: the index's raw
+    ISO date-times (``2005-06-05T17:23:00``) go through a formatter built on the
+    ``<html lang>`` locale with ``dateStyle: medium``, and both date displays
+    (the source detail line and the Drive totals) use it. The newest-first
+    ordering keeps comparing the raw ISO strings -- string compare only works
+    on them -- so only the display is localized."""
+    _status, body, _type = get(indexed.base + "/")
+    text = body.decode("utf-8")
+    assert "const DATE_FORMAT" in text
+    assert "document.documentElement.lang" in text
+    assert 'dateStyle: "medium"' in text
+    assert "function formatDate" in text
+    # both consumers format; neither shows the raw value
+    assert text.count("formatDate(source.oldest)") == 2
+    assert '"{oldest}", source.oldest' not in text
+    assert '"{newest}", source.newest' not in text
+
+
 def test_the_sources_list_the_indexed_events(indexed):
     _status, body, _type = get(indexed.base + "/api/sources")
     data = json.loads(body)
@@ -753,10 +860,12 @@ def test_the_sources_list_the_indexed_events(indexed):
         "": 2,
         "Martin": 2,
     }
+    # the fixture configures the Drive folder, so the Drive source card is
+    # folded into it (``drive_source``) instead of standing as its own row
     assert {source["name"]: source["count"] for source in data["sources"]} == {
-        "Drive": 1,
         "Local": 3,
     }
+    assert data["drive_source"]["count"] == 1
     assert data["total"] == 4
     assert data["focus"] is None
     assert data["excluded"] == []
@@ -1019,8 +1128,89 @@ def test_the_tab_reports_what_is_configured(indexed):
     assert data["shares"] == [
         {"name": "attic", "mount_point": "/mnt/phrame/attic", "mounted": True}
     ]
-    assert data["drive_folders"] == ["1AbCdEf"]
+    # each configured folder comes back as a row the tab renders: the raw value
+    # (what a removal sends back) plus its cloud link, name and owner. This
+    # folder has not been described by a scan, so the extras are empty.
+    assert data["drive_folders"] == [
+        {"folder": "1AbCdEf", "link": "", "name": "", "owner_name": "", "owner_email": ""}
+    ]
     assert data["drive"] is True
+
+
+def test_the_drive_source_card_is_folded_into_the_folder_rows(indexed):
+    """One Drive entry on screen, not two: with folders configured, the index's
+    own ``Drive`` card leaves the source list and comes over as ``drive_source``
+    -- the count and date range the folder row shows alongside its name and
+    owner -- instead of standing as a second row of its own."""
+    _status, body, _type = get(indexed.base + "/api/sources")
+    data = json.loads(body)
+    # the fixture indexes one Drive photo and configures exactly its folder
+    assert data["drive_source"] == {
+        "name": "Drive",
+        "count": 1,
+        "oldest": "2019-07-08T09:00:00",
+        "newest": "2019-07-08T09:00:00",
+    }
+    assert [source["name"] for source in data["sources"]] == ["Local"]
+
+
+def test_several_drive_folders_keep_their_totals_on_the_source(indexed):
+    """A photo's recorded path is relative to its own configured root, so with
+    several folders the index cannot tell which folder a photo came from: the
+    rows stay free of per-folder numbers and the source's totals travel on as
+    ``drive_source`` for the section to show -- still out of the source list."""
+    indexed.shares.configured["drive_folders"] = ["1AbCdEf", "2ZyXWv"]
+    _status, body, _type = get(indexed.base + "/api/sources")
+    data = json.loads(body)
+    assert data["drive_source"] is not None
+    assert data["drive_source"]["count"] == 1
+    assert [source["name"] for source in data["sources"]] == ["Local"]
+    assert len(data["drive_folders"]) == 2
+
+
+def test_a_scanned_drive_folder_is_linked_and_named(tmp_path, monkeypatch):
+    """The point of the metadata: a folder the engine has scanned shows its
+    cloud link, its name and its owner, so the Sources tab can lead to it in
+    Google Drive and say what it is -- instead of a bare, opaque folder id."""
+    from webui.phrame_webui.sources import Sources
+
+    db = tmp_path / "photos.db"
+    with sqlite3.connect(db) as connection:
+        connection.executescript(INDEX_SCHEMA)
+        connection.execute(
+            "CREATE TABLE source_state ("
+            " source TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL,"
+            " PRIMARY KEY (source, key))"
+        )
+        connection.execute(
+            "INSERT INTO source_state (source, key, value) VALUES (?, ?, ?)",
+            (
+                "Drive",
+                "meta:1AbCdEf_123456789",
+                json.dumps(
+                    {
+                        "name": "Cesta",
+                        "owner_name": "Alena",
+                        "owner_email": "alena@example.com",
+                        "link": "https://drive.google.com/drive/folders/1AbCdEf_123456789",
+                    }
+                ),
+            ),
+        )
+    monkeypatch.setenv("PHRAME_EVENT_FOCUS", str(tmp_path / "focus.json"))
+    monkeypatch.setenv("PHRAME_EXCLUDED_EVENTS", str(tmp_path / "excluded.json"))
+    shares = FakeShares()
+    shares.configured["drive_folders"] = ["1AbCdEf_123456789"]
+    webui = WebUI(FakeSlideshow(), str(tmp_path / "photo.jpg"), None, None, Sources(db), shares)
+    assert webui.sources_overview()["drive_folders"] == [
+        {
+            "folder": "1AbCdEf_123456789",
+            "link": "https://drive.google.com/drive/folders/1AbCdEf_123456789",
+            "name": "Cesta",
+            "owner_name": "Alena",
+            "owner_email": "alena@example.com",
+        }
+    ]
 
 
 @pytest.mark.parametrize(
