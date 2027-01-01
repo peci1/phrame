@@ -6,7 +6,8 @@
 # The playbook is dual-mode (ADR 0023): the same roles configure a mounted
 # image on the build host (phrame_image_build=true, phrame_root=<mount>) and
 # a running frame (the defaults below). The updater invokes it from the
-# verified checkout every cycle; prepare_rootfs.sh / setup.sh are thin
+# verified checkout (OS convergence once per release, install/fleet whenever
+# there is something to do); prepare_rootfs.sh / setup.sh are thin
 # wrappers around it.
 
 # Unprivileged service user that runs the engine + daemons.
@@ -34,8 +35,9 @@ phrame_image_build: false
 # had already drifted).
 #
 # This list is the OS-level package channel for frames already in the field:
-# the updater applies it on every cycle, so adding a package here is how an
-# OS-level dependency reaches deployed frames without a reflash.
+# the updater applies it whenever it converges a release (once per release),
+# so adding a package here is how an OS-level dependency reaches deployed
+# frames without a reflash.
 #
 # Python *libraries* are not in it: every phrame process runs from the
 # production venv, whose dependencies deploy/device/requirements.txt lists. A
@@ -57,8 +59,8 @@ phrame_base_packages:
   - cron
   - minisign
   - locales
-  # ansible-core: the updater itself runs this playbook on every cycle
-  # (ADR 0023) -- a hard dependency of the OS-config channel, not a nicety.
+  # ansible-core: the updater itself runs this playbook (ADR 0023) -- a hard
+  # dependency of the OS-config channel, not a nicety.
   - ansible-core
   # vim: the test case for pushing OS-level packages to already-deployed
   # frames. Nothing on a frame needs an editor; it is here to prove the
@@ -93,6 +95,12 @@ phrame_reboot_time: "03:00"  # inside the window above
 # The updater passes these per run; the defaults make a manual
 # `ansible-playbook --tags release` work from a checkout.
 phrame_repo_root: ""  # the verified checkout the release is installed from
+# The checkout the device-file sources (deploy/device/files/*, the bootstrap
+# script and unit) are copied from: the phrame_repo_root the run was given,
+# or -- for runs that pass none -- resolved from the playbook's own location
+# (two levels up from deploy/ansible). Defined once here so every src: line
+# stays a plain variable reference.
+phrame_checkout: "{{ (phrame_repo_root | default('')) or (playbook_dir + '/../..') }}"
 phrame_engine_tarball: ""  # default: <repo>/deploy/device/dist/epiframe-src.tar.gz
 phrame_release_rev: ""  # release label; default: engine version + repo sha
 phrame_release_dir: ""  # override for rollback convergence (an existing slot)

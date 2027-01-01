@@ -30,10 +30,11 @@
 # run -- so a config-only change reaches the frames without a new app tag.
 #
 # Since ADR 0023 the playbook is the system-state manager: the OS itself is
-# converged on every cycle (--tags os, best-effort), the application install
-# and the rollback convergence run through the release role (--tags release),
-# and the fleet apply through the fleet role (--tags fleet) -- all from the
-# verified checkout. ansible-core is a hard image dependency for this reason.
+# converged once per release (--tags os, best-effort, marker-guarded below),
+# the application install and the rollback convergence run through the release
+# role (--tags release), and the fleet apply through the fleet role (--tags
+# fleet) -- all from the verified checkout. ansible-core is a hard image
+# dependency for this reason.
 #
 # Environment:
 #   PHRAME_CONFIG_REPO      config repo to pull from (default: this fleet's,
@@ -68,6 +69,12 @@ REPO_DIR="${STATE}/repo"
 # checkout (the two release channels move independently).
 FLEET_REPO_DIR="${STATE}/fleet"
 FAILED="${STATE}/failed"
+# The release whose OS state the last successful convergence applied. Tags are
+# immutable, so a frame already converged on the target release skips the
+# playbook instead of re-applying idempotent no-ops on the slow SD every
+# cycle; a failed convergence writes no marker and retries next cycle. Remove
+# the file to force a re-convergence.
+OS_CONVERGED_MARKER="${STATE}/os-converged"
 # The updater runs as root while the state directory belongs to the service
 # user, and git refuses to touch a repository whose owner differs ("detected
 # dubious ownership") -- which failed every update on a frame whose repo was
@@ -162,14 +169,26 @@ run_playbook() {
     ansible-playbook "${args[@]}" "$@"
 }
 
-# OS convergence, every cycle, best-effort: the frame applies the OS state the
-# verified release declares (packages, locale, SD budget, trim, watchdog,
-# updates config) even when the application is already current. A failure is
-# logged, never fails the run -- the app channel must not depend on it.
+# OS convergence, best-effort: the frame applies the OS state the verified
+# release declares (packages, locale, SD budget, trim, watchdog, updates
+# config) even when the application is already current. A failure is logged,
+# never fails the run -- the app channel must not depend on it.
+#
+# Once per release, not once per cycle: a convergence run is minutes of
+# small tasks on a Zero W, and a steady-state cycle (the common case -- the
+# app is already current) would pay it every six hours for a playbook that
+# changes nothing. The marker records the release already applied; the next
+# tag re-converges, a failed run leaves the marker for a retry, and removing
+# the marker forces one (an operator experiment, a drift to repair).
 converge_os() {
     if ! command -v ansible-playbook >/dev/null 2>&1; then
         log "WARNING: ansible-playbook unavailable; OS not converged"
         return 1
+    fi
+    if [[ -f "${OS_CONVERGED_MARKER}" ]] &&
+            [[ "$(head -1 "${OS_CONVERGED_MARKER}")" == "${VERSION}" ]]; then
+        log "OS already converged for ${VERSION}; skipping"
+        return 0
     fi
     run_playbook --tags os \
         -e "phrame_repo_root=${REPO_DIR}" \
@@ -177,6 +196,13 @@ converge_os() {
         tail -20 "${LOG_DIR}/os.log" || true
         return 1
     }
+    # A --check run proves nothing about the real state; only a real run
+    # records the marker.
+    if ((DRY_RUN)); then
+        log "dry run: would record the OS convergence for ${VERSION}"
+        return 0
+    fi
+    echo "${VERSION}" >"${OS_CONVERGED_MARKER}"
 }
 
 [[ $(id -u) -eq 0 ]] || fail "must run as root (the update moves /opt/phrame)"
@@ -221,10 +247,10 @@ TARGET_COMMIT="$(git rev-parse HEAD)"
 ./deploy/signing/verify.sh "${REPO_DIR}" "${VERSION}" ||
     fail "signature verification failed for ${VERSION}; not applying anything"
 
-# OS convergence, every cycle, best-effort (ADR 0023): the frame applies the
-# OS state this verified release declares -- packages, locale, SD budget,
-# trim, watchdog, updates config -- whether or not the application changes.
-# A failure is logged, never fails the run.
+# OS convergence, once per release (marker-guarded), best-effort (ADR 0023):
+# the frame applies the OS state this verified release declares -- packages,
+# locale, SD budget, trim, watchdog, updates config -- whether or not the
+# application changes. A failure is logged, never fails the run.
 converge_os ||
     log "WARNING: OS convergence failed; the run continues"
 

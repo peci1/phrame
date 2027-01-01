@@ -14,14 +14,14 @@
   block:
     - name: Install the bootstrap script
       ansible.builtin.copy:
-        src: "{{ (phrame_repo_root | default('')) or (playbook_dir + '/../device') }}/phrame-bootstrap.sh"
+        src: "{{ phrame_checkout }}/deploy/device/phrame-bootstrap.sh"
         dest: "{{ phrame_root }}/usr/local/bin/phrame-bootstrap.sh"
         remote_src: true
         mode: "0755"
 
     - name: Install the bootstrap unit
       ansible.builtin.copy:
-        src: "{{ (phrame_repo_root | default('')) or (playbook_dir + '/../device') }}/phrame-bootstrap.service"
+        src: "{{ phrame_checkout }}/deploy/device/phrame-bootstrap.service"
         dest: "{{ phrame_root }}/etc/systemd/system/phrame-bootstrap.service"
         remote_src: true
         mode: "0644"
@@ -32,7 +32,7 @@
     # by overriding default.target (which normally points at multi-user.target).
     - name: Install phrame.target
       ansible.builtin.copy:
-        src: "{{ (phrame_repo_root | default('')) or (playbook_dir + '/../device') }}/phrame.target"
+        src: "{{ phrame_checkout }}/deploy/device/phrame.target"
         dest: "{{ phrame_root }}/etc/systemd/system/phrame.target"
         remote_src: true
         mode: "0644"
@@ -57,13 +57,10 @@
   # is what provides one. It cannot wait for the application, so it cannot
   # wait for the venv either -- the unit runs phrame-provision.sh, which uses
   # the system python until the venv exists on a later boot.
-  vars:
-    # the checkout root: the updater's checkout when passed, else this repo
-    phrame_checkout_root: "{{ phrame_repo_root | default('') or (playbook_dir + '/../..') }}"
   block:
     - name: Ship the provisioning package
       ansible.builtin.copy:
-        src: "{{ phrame_checkout_root }}/provision/"
+        src: "{{ phrame_checkout }}/provision/"
         dest: "{{ phrame_root }}/opt/phrame/src/provision/"
         remote_src: true
         # explicit modes instead of `mode: preserve`: the tree is all regular
@@ -92,14 +89,14 @@
 
     - name: Install the provisioning script
       ansible.builtin.copy:
-        src: "{{ phrame_checkout_root }}/deploy/device/phrame-provision.sh"
+        src: "{{ phrame_checkout }}/deploy/device/phrame-provision.sh"
         dest: "{{ phrame_root }}/usr/local/bin/phrame-provision.sh"
         remote_src: true
         mode: "0755"
 
     - name: Install the provisioning unit
       ansible.builtin.copy:
-        src: "{{ phrame_checkout_root }}/provision/phrame_provision/phrame-provision.service"
+        src: "{{ phrame_checkout }}/provision/phrame_provision/phrame-provision.service"
         dest: "{{ phrame_root }}/etc/systemd/system/phrame-provision.service"
         remote_src: true
         mode: "0644"

@@ -86,3 +86,16 @@ two channels drift; now there is one owner, the playbook.
   `prepare_boot.py` on the build host, Wi-Fi is an imaging-time fact.
 - ADRs 0004 and 0012 stay as historical records; their channel-split
   language is superseded by this ADR.
+
+## Amendment (2027-01): OS convergence is once per release, not every cycle
+
+Point 3 above has the updater invoke `--tags os` on every cycle. On a frame
+with a slow SD card that costs minutes of small-task latency per cycle for a
+playbook that changes nothing once the release is current. The updater now
+records the release it converged on (`/var/lib/phrame/updater/os-converged`)
+and skips the `--tags os` run when the target release already matches; a new
+tag re-converges, a failed run leaves no marker and retries, and removing the
+marker forces one. `--tags release` and `--tags fleet` are unchanged (the
+install runs only on a new release anyway; the fleet apply is cheap and
+independent). The per-cycle cost concern in the consequences above is reduced
+accordingly.

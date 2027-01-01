@@ -16,6 +16,11 @@ ExecStart=/usr/local/bin/phrame-bootstrap.sh
 # key on the device. The repos can be pinned fleet- or device-wide at imaging
 # time through the fleet config's repos: section (a systemd drop-in).
 Environment=PHRAME_CONFIG_VERSION=latest
+# Ansible stages every task's module files through this directory (the
+# inventory pins ansible_remote_tmp there too); keep both on tmpfs, never on
+# the SD card -- per-task staging is write-heavy and the card's write budget
+# (ADR 0018) is spent on the release tree, not on ansible's scratch space.
+Environment=ANSIBLE_LOCAL_TEMP=/tmp/ansible-tmp
 
 [Install]
 WantedBy=phrame.target

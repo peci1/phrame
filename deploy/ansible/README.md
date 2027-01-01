@@ -33,10 +33,14 @@ roles/
 
 | Tag | Runs | Invoked by |
 |---|---|---|
-| `os` | base, network, users, watchdog, tweaks, boot, trim, updates, phrame | image build; updater every cycle (best-effort); `prepare.sh --live` |
+| `os` | base, network, users, watchdog, tweaks, boot, trim, updates, phrame | image build; updater once per release (marker-guarded, best-effort); `prepare.sh --live` |
 | `tail` | `tweaks` (hostname/sysctl/SD-budget) + `boot` (panel-console heal, I2C) + `trim` | `prepare_rootfs.sh --tail/--live` |
 | `release` | release | updater/bootstrap install; rollback convergence; `setup.sh` |
 | `fleet` | fleet | updater/bootstrap every cycle (best-effort) |
+
+The updater runs the playbook with ansible's staging directories on tmpfs
+(`ansible_remote_tmp` in the inventory, `ANSIBLE_LOCAL_TEMP` in the units) --
+per-task module staging never lands on the SD card.
 
 ## Dual mode: image build vs live frame
 

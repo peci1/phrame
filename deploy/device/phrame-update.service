@@ -15,3 +15,9 @@ ExecStart=/usr/local/bin/phrame-update.sh
 # The repos can be pinned fleet- or device-wide at imaging time through the
 # fleet config's repos: section (prepare_boot.py writes a systemd drop-in).
 Environment=PHRAME_CONFIG_VERSION=latest
+# Ansible stages every task's module files through this directory (the
+# inventory pins ansible_remote_tmp there too); keep both on tmpfs, never on
+# the SD card -- per-task staging is write-heavy and the card's write budget
+# (ADR 0018) is spent on the release tree, not on ansible's scratch space.
+# Manual ansible-playbook runs outside these units need the export themselves.
+Environment=ANSIBLE_LOCAL_TEMP=/tmp/ansible-tmp

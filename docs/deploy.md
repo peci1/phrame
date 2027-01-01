@@ -41,10 +41,13 @@ Who runs it:
 
 - **at image time**: `deploy/image/prepare_rootfs.sh` (a thin wrapper) runs
   `--tags os` with `phrame_image_build=true` against the mounted root;
-- **on the frame, every cycle**: `phrame-update.sh` runs `--tags os`
-  (best-effort, before the application check), `--tags release` for the
-  install, `--tags fleet` for the config apply -- all from the verified
-  checkout;
+- **on the frame**: `phrame-update.sh` runs `--tags os` (best-effort,
+  before the application check) **once per release** -- a marker file records
+  the converged version, so a steady-state cycle skips it instead of paying
+  minutes of idempotent no-ops on the slow SD (a new tag re-converges; a
+  failed run retries; removing the marker forces one) -- plus `--tags release`
+  for the install and `--tags fleet` for the config apply, all from the
+  verified checkout;
 - **on rollback**: after the health gate flips the symlink back, the updater
   re-checks out A's tag and re-runs the playbook with
   `phrame_converge_only=true` against A's slot, so the frame lands in the

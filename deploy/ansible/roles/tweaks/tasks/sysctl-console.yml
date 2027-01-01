@@ -8,12 +8,12 @@
 # prints emergencies only.
 #
 # The source file lives in the verified checkout (deploy/device/files/);
-# phrame_repo_root points at it (the updater passes its checkout; the
-# default below resolves the sibling of the ansible dir from this playbook).
+# phrame_checkout resolves it (group_vars: the run's phrame_repo_root, else
+# this playbook's own location).
 
 - name: Install the console-loglevel sysctl
   ansible.builtin.copy:
-    src: "{{ (phrame_repo_root | default('')) or (playbook_dir + '/../device') }}/files/phrame-sysctl.conf"
+    src: "{{ phrame_checkout }}/deploy/device/files/phrame-sysctl.conf"
     dest: "{{ phrame_root }}/etc/sysctl.d/99-phrame.conf"
     remote_src: true
     mode: "0644"

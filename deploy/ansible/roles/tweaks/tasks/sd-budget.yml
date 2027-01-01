@@ -8,7 +8,7 @@
   block:
     - name: Install the journald drop-in
       ansible.builtin.copy:
-        src: "{{ (phrame_repo_root | default('')) or (playbook_dir + '/../device') }}/files/journald-volatile.conf"
+        src: "{{ phrame_checkout }}/deploy/device/files/journald-volatile.conf"
         dest: "{{ phrame_root }}/etc/systemd/journald.conf.d/50-phrame-volatile.conf"
         remote_src: true
         mode: "0644"
@@ -31,14 +31,14 @@
   block:
     - name: Install the zram helper
       ansible.builtin.copy:
-        src: "{{ (phrame_repo_root | default('')) or (playbook_dir + '/../device') }}/files/phrame-zram.sh"
+        src: "{{ phrame_checkout }}/deploy/device/files/phrame-zram.sh"
         dest: "{{ phrame_root }}/usr/local/sbin/phrame-zram"
         remote_src: true
         mode: "0755"
 
     - name: Install the zram unit
       ansible.builtin.copy:
-        src: "{{ (phrame_repo_root | default('')) or (playbook_dir + '/../device') }}/files/phrame-zram.service"
+        src: "{{ phrame_checkout }}/deploy/device/files/phrame-zram.service"
         dest: "{{ phrame_root }}/etc/systemd/system/phrame-zram.service"
         remote_src: true
         mode: "0644"
