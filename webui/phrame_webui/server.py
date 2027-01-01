@@ -57,6 +57,16 @@ ENGINE_RETRY_SECONDS = 15.0
 # journal with identical tracebacks.
 DOWN_LOG_SECONDS = 60.0
 
+# The state stream (GET /api/stream, Server-Sent Events): the page applies the
+# state as the frame pushes it instead of asking for it on a one-second timer.
+# Each stream samples the same state /api/state serves at this cadence and
+# pushes it only when it changed. A stream that changes nothing must still not
+# be silently closed by an intermediary, so it also carries a heartbeat event
+# at this cadence -- the page reads it as "the stream is still alive" and keeps
+# its fallback poll away.
+STREAM_SAMPLE_SECONDS = 1.0
+STREAM_HEARTBEAT_SECONDS = 5.0
+
 # The deployed versions the Wi-Fi tab shows. The app version is the updater's
 # marker inside the release slot (PHRAME_RELEASE, a small key=value file
 # deploy/device/phrame-update.sh writes); the fleet-config version is the one
@@ -448,12 +458,58 @@ class _Handler(BaseHTTPRequestHandler):
     def _path(self) -> str:
         return urllib.parse.urlparse(self.path).path
 
+    def _sse_write(self, event: str, data: object) -> None:
+        """One Server-Sent Events frame (a named event carrying JSON)."""
+        self.wfile.write(f"event: {event}\ndata: {json.dumps(data)}\n\n".encode())
+
+    def _stream_state(self) -> None:
+        """Server-Sent Events: the state, pushed instead of polled.
+
+        One long-lived response per phone. The loop samples the same state the
+        ``/api/state`` endpoint serves -- all cheap local reads (the slide
+        interval is cached, and the pause flag, the drawn event and the focus
+        are tmpfs files) -- and pushes it only when it changed, so a photo
+        switch lands on the page the moment it happens. A stream that changes
+        nothing carries a heartbeat instead (a comment for intermediaries and a
+        ``ping`` event for the page, which reads it as "still alive"); without
+        it an idle connection would be closed by whatever sits in between.
+
+        A phone that goes away (locked screen, changed network, closed tab)
+        surfaces as a broken pipe on the next write, and the stream ends; the
+        page's EventSource reconnects when the phone is back.
+        """
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        last: dict[str, object] | None = None
+        last_beat = time.monotonic()
+        try:
+            while True:
+                state = self.webui.state()
+                if state != last:
+                    last = state
+                    self._sse_write("state", state)
+                    self.wfile.flush()
+                    last_beat = time.monotonic()
+                elif time.monotonic() - last_beat >= STREAM_HEARTBEAT_SECONDS:
+                    self.wfile.write(b": keepalive\n\n")
+                    self._sse_write("ping", {})
+                    self.wfile.flush()
+                    last_beat = time.monotonic()
+                time.sleep(STREAM_SAMPLE_SECONDS)
+        except OSError:
+            # the phone went away; nothing to do but stop sampling
+            logger.debug("the state stream ended (the phone went away)")
+
     def do_GET(self) -> None:  # noqa: N802 (BaseHTTPRequestHandler naming)
         path = self._path()
         if path in ("/", "/index.html"):
             self._send(200, render_page(LANGUAGE).encode(), "text/html; charset=utf-8")
         elif path == "/api/state":
             self._json(200, self.webui.state())
+        elif path == "/api/stream":
+            self._stream_state()
         elif path == "/api/photo":
             data = self.webui.photo()
             if data is None:

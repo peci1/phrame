@@ -5,9 +5,11 @@ a small real photo index, so the whole HTTP stack is exercised without a frame."
 from __future__ import annotations
 
 import json
+import socket
 import sqlite3
 import threading
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -795,6 +797,122 @@ def test_the_page_carries_a_loading_spinner(indexed):
     assert "the spinner must not spin forever over an error" in text
     # the Wi-Fi scan wears the spinner beside its label
     assert "loadingBox(I18N.scanning)" in text
+
+
+def test_the_state_poll_throttles_itself(indexed):
+    """An overloaded frame answers /api/state slowly or not at all: the page
+    keeps exactly one state request outstanding -- a tick that finds one in
+    flight is skipped -- cuts a wedged connection loose after a timeout, and
+    stretches the cadence after a failing poll, instead of stacking a request
+    per tick onto the frame that already struggles."""
+    _status, body, _type = get(indexed.base + "/")
+    text = body.decode("utf-8")
+    # one request at a time, however slow the frame answers
+    assert "if (pollInFlight) return;" in text
+    # a wedged connection is cut loose so the guard is never held forever
+    assert "new AbortController()" in text
+    # failing polls stretch the cadence; the first success brings it back
+    assert "pollFails += 1;" in text
+    assert "pollFails = 0;" in text
+    assert "POLL_MS * 2 ** pollFails" in text
+    assert "POLL_MAX_MS" in text
+    # the fixed one-second interval is gone: the loop schedules itself
+    assert "setInterval(poll, 1000)" not in text
+
+
+def test_the_page_lets_the_frame_push_its_state(indexed):
+    """The frame pushes its state over one long-lived stream (GET /api/stream,
+    Server-Sent Events) instead of the page asking on a timer: the page applies
+    what arrives as it lands, reads the heartbeat as "the stream is alive",
+    and keeps the poll as the fallback that takes over whenever the stream
+    stops delivering."""
+    _status, body, _type = get(indexed.base + "/")
+    text = body.decode("utf-8")
+    # the stream and its two event kinds
+    assert 'new EventSource("/api/stream")' in text
+    assert 'stream.addEventListener("state"' in text
+    assert 'stream.addEventListener("ping", alive)' in text
+    # a connection error hands over to the fallback poll
+    assert "stream.onerror" in text
+    # both paths apply the state through the same seam
+    assert "function applyState(" in text
+    # the fallback loop holds off while the stream is healthy
+    assert "streamFresh()" in text
+
+
+class StateStream:
+    """A live ``/api/stream`` connection, read line by line.
+
+    ``urllib`` would wait for the body of a stream that never ends, so the SSE
+    frames are read off a raw socket instead.
+    """
+
+    def __init__(self, base_url: str, timeout: float = 8.0) -> None:
+        parsed = urllib.parse.urlparse(base_url)
+        self._socket = socket.create_connection((parsed.hostname, parsed.port), timeout=timeout)
+        self._socket.settimeout(timeout)
+        self._socket.sendall(b"GET /api/stream HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        self._file = self._socket.makefile("rb")
+        # skip the response headers
+        while True:
+            line = self._file.readline()
+            if line in (b"\r\n", b"\n", b""):
+                break
+
+    def readline(self) -> str:
+        line = self._file.readline()
+        if not line:
+            raise AssertionError("the stream ended")
+        return line.decode("utf-8").rstrip("\r\n")
+
+    def states(self, count: int) -> list[dict]:
+        """The next ``count`` state events, parsed."""
+        states: list[dict] = []
+        while len(states) < count:
+            line = self.readline()
+            if line.startswith("data: "):
+                states.append(json.loads(line[len("data: ") :]))
+        return states
+
+    def close(self) -> None:
+        self._file.close()
+        self._socket.close()
+
+
+def test_the_stream_pushes_a_state_change_without_a_new_request(indexed):
+    """The phone opens one stream and gets every change pushed: the first event
+    is the state at connect, and a focus written afterwards arrives on the same
+    connection -- no polling involved."""
+    stream = StateStream(indexed.base)
+    try:
+        first = stream.states(1)[0]
+        assert first["focus"] is None
+        assert first["paused"] is False
+        indexed.focus.write_text(json.dumps({"event": "Martin"}), encoding="utf-8")
+        second = stream.states(1)[0]
+        assert second["focus"] == {"event": "Martin", "label": "Martin"}
+    finally:
+        stream.close()
+
+
+def test_the_stream_heartbeats_while_nothing_changes(indexed, monkeypatch):
+    """An idle frame must not let the connection rot: the stream carries a
+    heartbeat -- a comment for intermediaries and a ``ping`` event for the page,
+    which reads it as "still alive" and keeps its fallback poll away."""
+    from webui.phrame_webui import server as server_module
+
+    monkeypatch.setattr(server_module, "STREAM_HEARTBEAT_SECONDS", 0.0)
+    stream = StateStream(indexed.base)
+    try:
+        stream.states(1)  # the state at connect
+        # the next line must be a heartbeat, not silence and not a repeat
+        for _ in range(200):
+            line = stream.readline()
+            if line.startswith(":") or line == "event: ping":
+                return
+        raise AssertionError("no heartbeat on an idle stream")
+    finally:
+        stream.close()
 
 
 def test_the_long_taking_actions_wear_the_spinner(indexed):

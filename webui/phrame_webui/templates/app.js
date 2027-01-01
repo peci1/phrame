@@ -156,24 +156,108 @@
         if (btn) btn.classList.remove("busy");
       }
     }
+    // ---- the state, pushed by the frame ----
+    // The frame pushes its state over one long-lived stream (GET /api/stream,
+    // Server-Sent Events) instead of the page asking for it on a timer: a
+    // photo change lands the moment it happens, and an idle page costs no
+    // requests at all. The poll below stays as the fallback -- it takes over
+    // whenever the stream stops delivering (a connection error, or open but
+    // silent), and EventSource reconnects on the side.
+    const STREAM_STALE_MS = 20000; // no event this long: the stream is not carrying state
+    const STREAM_CHECK_MS = 5000; // while the stream is healthy, re-check at this cadence
+    let lastEventAt = 0;
+    let streamOk = false;
+    let stream = null;
+
+    // One seam both paths go through, so a pushed state and a polled one land
+    // on the page identically.
+    function applyState(s, force) {
+      if (typeof s.paused === "boolean" && s.paused !== paused) {
+        paused = s.paused;
+        setPlayIcon();
+      }
+      fillIntervalOptions(s.intervals || []);
+      if (typeof s.interval === "number") intervalSelect.value = String(s.interval);
+      if (s.event !== undefined) setCurrentEvent(s.event);
+      if (s.focus !== undefined) setPlayMode(s.focus);
+      renderVersions(s);
+      if (force || s.photo_version !== photoVersion) {
+        if (s.photo_version !== null && s.photo_version !== undefined) setPhoto(s.photo_version);
+        else showNotice(I18N.no_photo);
+      }
+    }
+
+    function connectStream() {
+      if (typeof EventSource === "undefined") return; // no stream support: poll only
+      stream = new EventSource("/api/stream");
+      const alive = () => {
+        lastEventAt = Date.now();
+        streamOk = true;
+      };
+      stream.addEventListener("state", (e) => {
+        alive();
+        try {
+          applyState(JSON.parse(e.data), false);
+        } catch (err) {
+          // a malformed frame is ignored; the next one lands
+        }
+      });
+      // the server's heartbeat while nothing changes: no state, but the stream
+      // is alive, so the fallback poll stays away
+      stream.addEventListener("ping", alive);
+      stream.onerror = () => {
+        // the connection failed or is reconnecting (EventSource retries on its
+        // own); until an event proves it is back, the fallback poll carries
+        streamOk = false;
+      };
+    }
+
+    // Is the stream carrying the state right now? Only while it is open, has
+    // delivered an event recently and no error has been seen since.
+    function streamFresh() {
+      return (
+        streamOk &&
+        stream !== null &&
+        stream.readyState === EventSource.OPEN &&
+        Date.now() - lastEventAt < STREAM_STALE_MS
+      );
+    }
+
+    // ---- the fallback state poll ----
+    // This is what runs when the stream is not carrying the state. An
+    // overloaded frame answers /api/state slowly or not at all, and a request
+    // per tick would pile up on top of the frame that already struggles. So
+    // exactly one state request is outstanding at a time (a tick that finds
+    // one in flight is skipped), a failing poll stretches the cadence instead
+    // of hammering it (schedulePoll below), and a wedged connection is cut
+    // loose after a timeout so the guard is never held forever.
+    const POLL_MS = 1000;
+    const POLL_MAX_MS = 15000;
+    const POLL_TIMEOUT_MS = 15000;
+    let pollInFlight = false;
+    let pollFails = 0;
+
     async function poll(force) {
+      if (pollInFlight) return; // the frame is already answering; do not pile on
+      pollInFlight = true;
       try {
-        const r = await fetch("/api/state");
-        const s = await r.json();
-        if (typeof s.paused === "boolean" && s.paused !== paused) {
-          paused = s.paused;
-          setPlayIcon();
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), POLL_TIMEOUT_MS);
+        try {
+          const r = await fetch("/api/state", { signal: ctrl.signal });
+          const s = await r.json();
+          applyState(s, force);
+          pollFails = 0;
+        } finally {
+          clearTimeout(timer);
         }
-        fillIntervalOptions(s.intervals || []);
-        if (typeof s.interval === "number") intervalSelect.value = String(s.interval);
-        if (s.event !== undefined) setCurrentEvent(s.event);
-        if (s.focus !== undefined) setPlayMode(s.focus);
-        renderVersions(s);
-        if (force || s.photo_version !== photoVersion) {
-          if (s.photo_version !== null && s.photo_version !== undefined) setPhoto(s.photo_version);
-          else showNotice(I18N.no_photo);
-        }
-      } catch (e) { /* the frame is unreachable; keep showing the last photo */ }
+      } catch (e) {
+        // the frame is unreachable or wedged; keep showing the last photo and
+        // let the next poll come later (schedulePoll counts the failures)
+        pollFails += 1;
+      } finally {
+        pollInFlight = false;
+      }
     }
 
     $("prev").addEventListener("click", () => action("previous", $("prev")));
@@ -1149,10 +1233,22 @@
     // ---- start ----
     setPlayIcon();
     poll(true);
-    // The background poll tracks the switches the frame makes on its own -- the
+    connectStream();
+    // The background loop tracks the switches the frame makes on its own -- the
     // slide interval landing, a physical button -- which the action loop above
-    // does not cover. A photo change rewrites the shown file, so one poll is a
-    // few cheap local reads (the slide interval is cached for 15 s and the pause
-    // flag, the drawn event and the focus are tmpfs files), which keeps a
-    // one-second cadence affordable and cuts the lag behind the panel.
-    setInterval(poll, 1000);
+    // does not cover. While the stream is healthy it sends nothing at all: the
+    // state arrives pushed, and the loop is only a health re-check. When the
+    // stream stops delivering (a connection error, or open but silent) the same
+    // loop becomes the data path again -- one request at a time, the cadence
+    // stretching (1 s, 2 s, 4 s, ... up to POLL_MAX_MS) while the frame
+    // struggles -- until the stream takes over back.
+    function schedulePoll() {
+      const delay = streamFresh()
+        ? STREAM_CHECK_MS
+        : Math.min(POLL_MS * 2 ** pollFails, POLL_MAX_MS);
+      setTimeout(async () => {
+        if (!streamFresh()) await poll(false);
+        schedulePoll();
+      }, delay);
+    }
+    schedulePoll();
