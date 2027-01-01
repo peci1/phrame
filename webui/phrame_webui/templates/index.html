@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="{{ lang }}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport"
+      content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>{{ S.title }}</title>
+<style>
+{{ style | safe }}</style>
+</head>
+<body>
+  <!-- the tab order is the owner's: the library first (photos, then the
+       events to narrow it), the plumbing (sources, Wi-Fi) last -->
+  <div id="tabs">
+    <button id="tab-photos" class="active">{{ S.photos }}</button>
+    <button id="tab-events">{{ S.events }}</button>
+    <button id="tab-sources">{{ S.sources }}</button>
+    <button id="tab-wifi">{{ S.wifi }}</button>
+  </div>
+
+  <div id="photos-view" class="view active">
+    <div id="stage">
+      <img id="photo" alt="">
+      <div id="notice">{{ S.no_photo }}</div>
+    </div>
+    <!-- single-event vs whole-library: two linked buttons acting as a pair of
+         radio buttons; the frame's own focus decides which one is active -->
+    <div id="play-mode-toggle">
+      <button id="mode-all" class="mode-btn" aria-pressed="true">{{ S.mode_all }}</button>
+      <button id="mode-event" class="mode-btn" aria-pressed="false" disabled>{{ S.mode_event }}</button>
+    </div>
+    <!-- the focused event's name, or the whole-library text -->
+    <div id="play-mode"></div>
+    <div id="controls">
+      <!-- first/last of the focused event: shown only while one event plays;
+           they wear the bar icons the step buttons used to, and the steps
+           themselves are the plain double arrows -->
+      <!-- The icons are inline SVG, not Unicode glyphs: the media symbols
+           (U+23EE/U+23EA/U+23E9/U+23E8/U+23F8/U+23F1 ...) are emoji by default,
+           and a phone's emoji font paints them in colour -- orange on some --
+           ignoring the CSS `color`, while the desktop's monochrome font
+           happened to match. SVG drawn with `currentColor` is the button's own
+           white on every browser. -->
+      <button id="first" class="jump" aria-label="{{ S.first }}" title="{{ S.first }}">
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <rect x="4.6" y="5" width="2.6" height="14" rx="0.6"/>
+          <polygon points="19.4,5.6 19.4,18.4 10,12"/>
+        </svg>
+      </button>
+      <button id="prev" aria-label="{{ S.previous }}" title="{{ S.previous }}">
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <polygon points="11.2,5.6 11.2,18.4 3.4,12"/>
+          <polygon points="20.6,5.6 20.6,18.4 12.8,12"/>
+        </svg>
+      </button>
+      <button id="playpause" aria-label="{{ S.pause }}" title="{{ S.pause }}">
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <rect x="6.4" y="5" width="3.7" height="14" rx="0.8"/>
+          <rect x="13.9" y="5" width="3.7" height="14" rx="0.8"/>
+        </svg>
+      </button>
+      <button id="next" aria-label="{{ S.next }}" title="{{ S.next }}">
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <polygon points="3.4,5.6 3.4,18.4 11.2,12"/>
+          <polygon points="12.8,5.6 12.8,18.4 20.6,12"/>
+        </svg>
+      </button>
+      <button id="last" class="jump" aria-label="{{ S.last }}" title="{{ S.last }}">
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <polygon points="4.6,5.6 4.6,18.4 14,12"/>
+          <rect x="16.8" y="5" width="2.6" height="14" rx="0.6"/>
+        </svg>
+      </button>
+      <div id="interval-wrap">
+        <button id="interval" aria-label="{{ S.interval }}" title="{{ S.interval }}">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+            <circle cx="12" cy="13.6" r="6.6" stroke-width="2.2"/>
+            <path d="M12 9.8V13.6H15.2" stroke-width="2" stroke-linecap="round"
+                  stroke-linejoin="round"/>
+            <rect x="10.2" y="2.2" width="3.6" height="2.6" rx="0.7"
+                  fill="currentColor" stroke="none"/>
+            <path d="M12 4.8V7" stroke-width="1.8" stroke-linecap="round"/>
+          </svg>
+        </button>
+        <select id="interval-select" aria-label="{{ S.interval }}"></select>
+      </div>
+    </div>
+  </div>
+
+  <div id="wifi-view" class="view">
+    <div class="wifi-card"><div id="wifi-current"></div></div>
+    <!-- the frame's saved Wi-Fi connections, filled by renderConfigured() -->
+    <div id="wifi-configured"></div>
+    <div class="wifi-title">{{ S.available_networks }}</div>
+    <div id="wifi-networks"></div>
+    <div id="wifi-connect-form" style="display: none;">
+      <label id="wifi-connect-label" for="wifi-password"></label>
+      <input id="wifi-password" type="password" placeholder="{{ S.password }}"
+             autocomplete="off" autocapitalize="off">
+      <div class="wifi-form-buttons">
+        <button id="wifi-connect-btn">{{ S.connect }}</button>
+        <button id="wifi-cancel-btn">{{ S.cancel }}</button>
+      </div>
+    </div>
+    <div id="wifi-message"></div>
+    <button id="wifi-rescan">{{ S.rescan }}</button>
+    <!-- the deployed releases (the app and the fleet config), filled by
+         renderVersions() from /api/state; hidden off a frame -->
+    <div id="wifi-version" class="wifi-ip"></div>
+  </div>
+
+  <!-- what feeds the library, and the indexed structure: pick one event to see
+       just its photos (the frame carries on with the rest when it runs out).
+       No section captions: every source row wears a type icon on the left
+       (folder / NAS share / Drive) that says what it is. The configured folders
+       and shares are removable from here -- a share is installed by a root
+       helper on the frame, so this tab is the only place the owner can add
+       one; a plain local folder (say, on a USB disk) needs no helper at all. -->
+  <div id="sources-view" class="view">
+    <div id="sources-list"></div>
+    <div id="sources-configured"></div>
+    <div id="sources-add-buttons">
+      <button id="sources-add-share">{{ S.add_share }}</button>
+      <button id="sources-add-local">{{ S.add_local }}</button>
+      <button id="sources-add-drive">{{ S.add_drive }}</button>
+    </div>
+    <!-- The password goes in the POST body and never in a URL: a share
+         description in a query string would end up in a log and in the browser
+         history, and the helper reads the password on its stdin. -->
+    <div id="share-form" class="src-form" style="display: none;">
+      <label for="share-name">{{ S.share_name }}</label>
+      <input id="share-name" type="text" autocomplete="off" autocapitalize="off">
+      <label for="share-host">{{ S.share_host }}</label>
+      <input id="share-host" type="text" autocomplete="off" autocapitalize="off">
+      <label for="share-share">{{ S.share_share }}</label>
+      <input id="share-share" type="text" autocomplete="off" autocapitalize="off">
+      <label for="share-user">{{ S.share_user }}</label>
+      <input id="share-user" type="text" autocomplete="off" autocapitalize="off">
+      <label for="share-password">{{ S.share_password }}</label>
+      <input id="share-password" type="password" autocomplete="off" autocapitalize="off">
+      <label for="share-mount">{{ S.share_mount }}</label>
+      <input id="share-mount" type="text" autocomplete="off" autocapitalize="off">
+      <div class="wifi-form-buttons">
+        <button id="share-save" class="src-form-save">{{ S.add_share }}</button>
+        <button id="share-cancel" class="src-form-cancel">{{ S.cancel }}</button>
+      </div>
+    </div>
+    <div id="local-form" class="src-form" style="display: none;">
+      <!-- a folder that already lives on the frame: nothing is installed, the
+           engine just indexes it on its next sync -->
+      <div class="src-hint">{{ S.local_hint }}</div>
+      <label for="local-path">{{ S.local_path }}</label>
+      <input id="local-path" type="text" autocomplete="off" autocapitalize="off">
+      <label for="local-name">{{ S.local_name }}</label>
+      <input id="local-name" type="text" autocomplete="off" autocapitalize="off">
+      <div class="wifi-form-buttons">
+        <button id="local-save" class="src-form-save">{{ S.add_local }}</button>
+        <button id="local-cancel" class="src-form-cancel">{{ S.cancel }}</button>
+      </div>
+    </div>
+    <div id="drive-form" class="src-form" style="display: none;">
+      <!-- what has to happen before a folder can be added here: the owner shares
+           the folder in Drive with the frame's service account, whose address
+           the engine reports (null when the frame has no readable key) -->
+      <div id="drive-account" class="src-hint"></div>
+      <label for="drive-folder">{{ S.drive_folder }}</label>
+      <input id="drive-folder" type="text" autocomplete="off" autocapitalize="off">
+      <div class="wifi-form-buttons">
+        <button id="drive-save" class="src-form-save">{{ S.add_drive }}</button>
+        <button id="drive-cancel" class="src-form-cancel">{{ S.cancel }}</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- the events derived from the folder structure: pick one to see just its
+       photos (the frame carries on with the rest when it runs out). The order
+       toggle sits at the top of the page, with "Play everything" under it so
+       going back to the whole library is one tap away whenever a single event
+       is playing. -->
+  <div id="events-view" class="view">
+    <!-- how the list below is ordered: by name, or newest event first -- the
+         same linked pair of toggle buttons the photos tab uses -->
+    <div id="events-sort-toggle">
+      <button id="sort-name" class="mode-btn active" aria-pressed="true">{{ S.sort_name }}</button>
+      <button id="sort-newest" class="mode-btn" aria-pressed="false">{{ S.sort_newest }}</button>
+    </div>
+    <button id="sources-play-all">{{ S.play_everything }}</button>
+    <div class="wifi-title">{{ S.events }}</div>
+    <div id="sources-events"></div>
+    <!-- what the owner has hidden: it stays hidden across a reboot, so it is
+         listed on its own and can be shown again from here -->
+    <div id="sources-excluded-section" style="display: none;">
+      <div class="wifi-title">{{ S.hidden_events }}</div>
+      <div id="sources-excluded"></div>
+    </div>
+    <div id="sources-message"></div>
+  </div>
+
+  <div id="toast"></div>
+  <script>
+    const I18N = {{ i18n | safe }};
+{{ script | safe }}  </script>
+</body>
+</html>

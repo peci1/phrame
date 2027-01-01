@@ -16,6 +16,10 @@ dependencies = [
     # The input daemon reads its per-device profile (profile.yaml) with PyYAML;
     # nothing else in the product parses YAML (the engine config is not YAML).
     "pyyaml>=6.0",
+    # The web UI renders its page from templates/ with Jinja2 (autoescaping
+    # on). The frame's venv already carries it (the engine's web stack pulls
+    # it in); this makes the dependency explicit rather than incidental.
+    "jinja2>=3.1",
 ]
 
 [tool.uv.sources]

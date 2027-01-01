@@ -170,6 +170,18 @@ def t(key: str, language: str = LANGUAGE, **params: object) -> str:
     return text.format(**params) if params else text
 
 
+def bundle(language: str = LANGUAGE) -> dict[str, str]:
+    """Every string in ``language``, with :func:`t`'s fallbacks.
+
+    The page template reads its static strings from this dict and the page's
+    JavaScript receives the whole thing as its ``I18N`` object, so a new
+    translated string needs no second registration anywhere. Placeholders
+    (``{count}`` and friends) arrive raw: the template leaves them for the
+    server's ``t()`` or the page's own substitution.
+    """
+    return {key: entry.get(language) or entry.get("en") or key for key, entry in _STRINGS.items()}
+
+
 def format_interval(seconds: int, language: str = LANGUAGE) -> str:
     """A slide interval the way the UI shows it: ``30 s``, ``5 min``, ``1 h``.
 

@@ -198,7 +198,8 @@ phrame/
   provision/templates/{portal.html,status.html}
   power/{phrame_power/...,phrame-power.service}
   input/{phrame_input/...,profile.example.yaml,phrame-input.service}
-  webui/phrame_webui/{...}                # the phone web UI
+  webui/phrame_webui/{...}                # the phone web UI, page source in
+                                          # templates/ (Jinja2 + assets)
   smb/phrame_smb/{...}                    # SMB/NAS share installer
   plugins/{phrame_common/,phrame_captions/,phrame_ordering/,phrame_preconvert/}
   vendor/epiframe/                        # the engine: git submodule of the
@@ -206,6 +207,16 @@ phrame/
   test/{unit/,contract/,hit/,manual/,fixtures/}
   box/                                    # unchanged enclosure
 ```
+
+The phone web UI's page source lives in `webui/phrame_webui/templates/`:
+`index.html` is a Jinja2 template (autoescaping on) whose `{{ S.<key> }}`
+expressions are the per-language strings of `i18n.py`, and `style.css` /
+`app.js` are plain assets read as text and inlined, so the served artifact
+stays one self-contained HTML file. The JavaScript's `I18N` object is the
+whole translation table, injected as JSON — a new translated string needs no
+second registration. The templates ride inside the package directory, so the
+`.pth` source-tree launch and the A/B release slot carry them with no
+packaging change.
 
 ## Risks
 

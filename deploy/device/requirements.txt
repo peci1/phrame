@@ -35,6 +35,10 @@ smbus>=1.1
 # reached through the TPhat libraries
 rpi-lgpio>=0.6
 flask>=3.1
+# jinja2: the web UI renders its page from templates/ (it also arrives
+# transitively through flask; listed explicitly because the web-UI daemon
+# imports it directly now)
+jinja2>=3.1
 flask-login>=0.6.3
 flask-wtf>=1.2
 google-auth[requests]>=2.40

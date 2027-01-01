@@ -156,6 +156,17 @@ def test_page_is_czech_html(running):
     assert 'id="wifi-version"' in text  # the deployed-releases line
 
 
+def test_a_missing_page_source_fails_loudly(monkeypatch, tmp_path):
+    """The page's sources are read when the module loads, so a missing or
+    unreadable file fails the daemon's start instead of answering every
+    request with a 500."""
+    from webui.phrame_webui import ui as ui_module
+
+    monkeypatch.setattr(ui_module, "_TEMPLATE_DIR", tmp_path / "nowhere")
+    with pytest.raises(FileNotFoundError):
+        ui_module._load_assets()
+
+
 def test_state(running):
     _fake, _wifi, base = running
     status, body, _type = get(base + "/api/state")

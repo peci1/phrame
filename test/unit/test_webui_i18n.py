@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import re
 
-from webui.phrame_webui.i18n import _STRINGS, format_interval, t
+from webui.phrame_webui import ui as ui_module
+from webui.phrame_webui.i18n import _STRINGS, bundle, format_interval, t
 from webui.phrame_webui.ui import render_page
 
-#: A string the page shows is a ``__TOKEN__`` that :func:`render_page` replaces
-#: with the translation.
+#: The page's strings come from the Jinja template and the whole ``_STRINGS``
+#: table, so a ``__TOKEN__``-shaped leftover in a rendered page means the
+#: template asks for something no translation exists for.
 PLACEHOLDER = re.compile(r"__[A-Z_]+__")
 
 
@@ -69,15 +71,47 @@ def test_placeholder_substitution():
 
 
 def test_the_rendered_page_leaves_no_placeholder_behind():
-    """A new string needs three coordinated edits: the token in the template,
-    its ``.replace()`` in :func:`render_page`, and the ``I18N`` entry the page's
-    JavaScript reads. One of them forgotten puts a token on the frame's own
-    screen, where the owner would be the one to notice it, so both languages are
-    rendered here and scanned."""
+    """Both languages are rendered and scanned: a ``__TOKEN__``-shaped leftover
+    in the output means the template still asks for something the render does
+    not fill, which would sit on the frame's own screen for the owner to
+    notice."""
     for language in ("cs", "en"):
         page = render_page(language)
         assert not PLACEHOLDER.search(page), f"{language} kept a placeholder"
         assert page
+
+
+def test_every_template_string_is_a_registered_key():
+    """The template's ``{{ S.<key> }}`` expressions name keys of the translation
+    table; one that is not in it would render as the bare key on the frame's
+    own screen."""
+    template = (ui_module._TEMPLATE_DIR / "index.html").read_text(encoding="utf-8")
+    keys = set(re.findall(r"S\.([A-Za-z_]+)", template))
+    assert keys, "the template asks for no strings at all -- the scan is broken"
+    unknown = sorted(key for key in keys if key not in _STRINGS)
+    assert not unknown, f"the template uses unknown keys: {unknown}"
+
+
+def test_every_js_string_is_in_the_bundle():
+    """The page's JavaScript reads ``I18N.<key>``; a key missing from the
+    bundle reads as ``undefined`` on screen. The bundle is the whole table, so
+    this can only fail if the script and the table drift apart."""
+    script = (ui_module._TEMPLATE_DIR / "app.js").read_text(encoding="utf-8")
+    keys = set(re.findall(r"I18N\.([A-Za-z_]+)", script))
+    assert keys, "the script reads no strings at all -- the scan is broken"
+    for language in ("cs", "en"):
+        missing = sorted(key for key in keys if key not in bundle(language))
+        assert not missing, f"{language} bundle lacks: {missing}"
+
+
+def test_the_bundle_covers_the_whole_table():
+    """One registration: the bundle is every key of the table, with :func:`t`'s
+    fallbacks -- a new string needs no second list to join."""
+    for language in ("cs", "en", "de"):
+        got = bundle(language)
+        assert set(got) == set(_STRINGS)
+        for key, entry in _STRINGS.items():
+            assert got[key] == entry.get(language) or entry.get("en") or key
 
 
 def test_no_js_function_is_declared_twice():
