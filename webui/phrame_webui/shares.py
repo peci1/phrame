@@ -34,7 +34,10 @@ successful install therefore **rolls the share back**: the helper unmounts and
 uninstalls what it just installed, and the frame is left exactly as it was. After
 a *removal* the same failure is only a warning -- the share is gone either way,
 and mounting it again to keep a list tidy would be worse than a stale entry the
-engine reports as an unavailable folder.
+engine reports as an unavailable folder. A removal also forgets the source in
+the engine's photo index (see :meth:`Shares._forget_source`): the Sources tab
+lists every source the index holds, so a removed share whose indexed photos
+were kept would stay on screen forever.
 
 Drive needs no such care, because a folder is a plain list entry. But the engine
 refuses an **empty** folder list -- a required entry that became empty comes back
@@ -58,14 +61,17 @@ import json
 import logging
 import os
 import re
+import sqlite3
 import subprocess
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import closing
 from pathlib import Path
 from typing import Any, Protocol
 
 from smb.phrame_smb import entries
 from smb.phrame_smb.install import UNIT_DIR
 from smb.phrame_smb.unit import unit_name_stem
+from webui.phrame_webui.sources import BUSY_TIMEOUT_SECONDS, _default_index
 
 logger = logging.getLogger(__name__)
 
@@ -107,6 +113,12 @@ LOCAL_FORBIDDEN = FOLDER_FORBIDDEN + ("=",)
 #: The fields of one share as the Sources tab sends them. The password is not
 #: among them -- it goes to the helper on stdin.
 SHARE_FIELDS = ("name", "host", "share", "user", "domain")
+
+#: The engine's index tables that hold a source's rows -- the same three the
+#: engine's own ``PhotoIndex.keep_sources`` prunes. A removal forgets them for
+#: the removed source so the Sources tab (which lists every indexed source) and
+#: the Events tab (grouped from the same rows) drop it at once.
+INDEX_TABLES = ("photos", "source_state", "listing")
 
 # The runner seam: the argv and what to feed the helper's stdin (empty for the
 # commands that need no password). The same shape as ``webui.phrame_webui.wifi``,
@@ -226,10 +238,15 @@ class Shares:
         uid: int | None = None,
         gid: int | None = None,
         unit_dir: Path | None = None,
+        index: str | Path | None = None,
     ) -> None:
         self._settings = settings
         self._helper = helper or helper_path()
         self._run = runner
+        # the engine's photo index: removing a source forgets its indexed rows
+        # there too (see ``_forget_source``), the same file the Sources tab
+        # reads (``PHRAME_PHOTO_INDEX``, else the engine's data dir)
+        self._index = Path(index) if index is not None else _default_index()
         # where systemd keeps the units the share helper installed; the only
         # thing that tells a configured ``extra_local_paths`` entry being a
         # share from one being a plain folder (overridable for tests)
@@ -367,14 +384,20 @@ class Shares:
         entry the engine refuses empty), ``extra_local_paths`` is optional
         (``not_empty=False``), so removing the last folder needs no companion
         switch. A share is *not* removable here -- its own route uninstalls the
-        units the helper left behind.
+        units the helper left behind. The source the engine indexed the folder
+        under is forgotten in the photo index as well (``_forget_source``), or
+        the Sources tab would keep listing a folder that is no longer read.
         """
         target = _clean_local_path(path)
         current = self._settings.setting(EXTRA_LOCAL_PATHS)
-        kept = [entry for entry in entries.parse(current) if entries.path_of(entry) != target]
-        if len(kept) == len(entries.parse(current)):
+        listed = entries.parse(current)
+        kept = [entry for entry in listed if entries.path_of(entry) != target]
+        if len(kept) == len(listed):
             return {"ok": True, "path": target, "folders": kept, "unchanged": True}
         self._settings.set_settings({EXTRA_LOCAL_PATHS: entries.SEPARATOR.join(kept)})
+        for entry in listed:
+            if entries.path_of(entry) == target:
+                self._forget_source(_source_name(entry))
         logger.info("local folder %s removed from the list", target)
         return {"ok": True, "path": target, "folders": kept}
 
@@ -423,7 +446,11 @@ class Shares:
         A settings write that fails here is only a warning: the share is gone
         either way, and mounting it back to keep the list tidy would undo the
         removal the owner asked for. What is left is an entry the engine reports
-        as an unavailable folder -- visible, and removable again.
+        as an unavailable folder -- visible, and removable again. When the entry
+        does leave the list, the source the engine indexed it under is forgotten
+        in the photo index too (``_forget_source``): the Sources tab lists every
+        indexed source, so without that the unmounted share would stay on screen
+        with a stale count and no way to remove it again.
         """
         point = (mount_point or "").strip()
         if not point.startswith("/"):
@@ -431,11 +458,16 @@ class Shares:
         result = self._helper_call(["remove", point])
         try:
             current = self._settings.setting(EXTRA_LOCAL_PATHS)
+            listed = entries.parse(current)
             self._settings.set_settings({EXTRA_LOCAL_PATHS: entries.without(current, point)})
         except (OSError, RuntimeError) as error:
             logger.warning("the share at %s is removed but still listed: %s", point, error)
             result = dict(result)
             result["warning"] = f"the engine still lists it: {error}"
+        else:
+            for entry in listed:
+                if entries.path_of(entry) == point:
+                    self._forget_source(_source_name(entry))
         logger.info("share at %s removed", point)
         return result
 
@@ -498,6 +530,33 @@ class Shares:
             raise ShareError(detail or f"the helper exited with {result.returncode}")
         return answer
 
+    def _forget_source(self, name: str) -> None:
+        """Forget the indexed photos of a removed source, ``name``.
+
+        Removing the configuration entry stops the engine *reading* the folder,
+        but the photos it already indexed stay in the index until someone asks
+        it to forget them (it only prunes whole source lists, on its own
+        schedule), and the Sources tab lists every source the index holds -- so
+        without this the removed share would stay on screen forever, unmounted,
+        with a stale count. The same three tables the engine's own
+        ``keep_sources`` prunes are cleared here, in one short write: the index
+        is WAL with a busy timeout (engine patch 0024), so the engine's own
+        writes and this one take turns.
+
+        Never raises: the removal itself succeeded, and a stale row is the lesser
+        evil of failing the whole request -- the warning is logged and the next
+        tab refresh shows whatever the index says.
+        """
+        if not name or not self._index.exists():
+            return
+        try:
+            with closing(sqlite3.connect(self._index, timeout=BUSY_TIMEOUT_SECONDS)) as connection:
+                for table in INDEX_TABLES:
+                    connection.execute(f"DELETE FROM {table} WHERE source = ?", (name,))
+                connection.commit()
+        except sqlite3.Error as error:
+            logger.warning("removed source %s, but the index still holds it: %s", name, error)
+
     def _rollback(self, mount_point: str) -> str | None:
         """Take back a share the engine refused; ``None`` when it worked.
 
@@ -513,6 +572,21 @@ class Shares:
             return str(error)
         logger.info("the share at %s was taken back after a refused settings change", mount_point)
         return None
+
+
+def _source_name(entry: str) -> str:
+    """The name the engine indexes one ``extra_local_paths`` entry under.
+
+    The engine's own derivation (``epiframe.sources.local.local_folders``): the
+    entry's label, else the folder's own name. A label the engine reserves, or
+    one another entry already took, makes the engine index the folder under its
+    whole path instead -- a hand-written edge case one entry cannot see, so a
+    removal forgets the derived name; a collision-spelled row is left to the
+    engine's own pruning.
+    """
+    path = entries.path_of(entry)
+    label = entries.label_of(entry)
+    return label or os.path.basename(os.path.normpath(path))
 
 
 def _arguments(share: Mapping[str, str], mount_point: str, uid: int, gid: int) -> list[str]:

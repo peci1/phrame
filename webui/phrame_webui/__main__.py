@@ -78,7 +78,7 @@ def main(argv: list[str] | None = None) -> int:
     sources = Sources(arguments.index)
     # the same client the slideshow is driven through: adding or removing a
     # source is a settings change, and the engine owns its configuration file
-    shares = Shares(slideshow)
+    shares = Shares(slideshow, index=arguments.index)
     popup = _panel_popup() if not arguments.no_popup else None
     httpd = make_server(
         slideshow, arguments.photo, wifi, arguments.host, arguments.port, popup, sources, shares

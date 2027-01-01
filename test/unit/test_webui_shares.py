@@ -17,6 +17,10 @@ host otherwise:
   folder list on its own);
 * a folder that would corrupt the list (a comma, a line break, nothing at all) is
   refused before anything runs;
+* a removal also forgets the source in the engine's photo index -- the tab
+  lists every indexed source, so a removed share whose indexed rows were kept
+  would stay on screen forever -- and nothing is ever written to an index that
+  does not exist;
 * an unreachable engine leaves the Sources tab usable, not broken.
 """
 
@@ -24,7 +28,9 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import subprocess
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -102,8 +108,18 @@ INSTALLED = {"ok": True, "name": "f", "label": "f", "mount_point": "/mnt/phrame/
 #: default; the tests that care pass a real (tmp) directory with unit files in it.
 NO_UNITS = Path("/nonexistent-phrame-units")
 
+#: Likewise an index that does not exist, so removals never touch a real one;
+#: the tests that care pass a seeded one (``seeded_index``).
+NO_INDEX = Path("/nonexistent-phrame-index")
 
-def manager(settings: FakeSettings, helper: FakeHelper, *, unit_dir: Path = NO_UNITS) -> Shares:
+
+def manager(
+    settings: FakeSettings,
+    helper: FakeHelper,
+    *,
+    unit_dir: Path = NO_UNITS,
+    index: Path = NO_INDEX,
+) -> Shares:
     """A ``Shares`` wired to the fakes, with a fixed uid/gid for determinism."""
     return Shares(
         settings,
@@ -112,7 +128,35 @@ def manager(settings: FakeSettings, helper: FakeHelper, *, unit_dir: Path = NO_U
         uid=1000,
         gid=1000,
         unit_dir=unit_dir,
+        index=index,
     )
+
+
+def seeded_index(tmp_path: Path, *sources: str) -> Path:
+    """A real photo-index file with one row per source in every table the
+    removal prunes (the engine's own ``keep_sources`` list)."""
+    path = tmp_path / "photos.db"
+    with closing(sqlite3.connect(path)) as connection:
+        connection.executescript(
+            "CREATE TABLE photos (source TEXT, id TEXT);"
+            "CREATE TABLE source_state (source TEXT, key TEXT, value TEXT);"
+            "CREATE TABLE listing (source TEXT, file TEXT);"
+        )
+        for source in sources:
+            connection.execute("INSERT INTO photos VALUES (?, ?)", (source, "a.jpg"))
+            connection.execute("INSERT INTO source_state VALUES (?, ?, ?)", (source, "k", "v"))
+            connection.execute("INSERT INTO listing VALUES (?, ?)", (source, "a.jpg"))
+        connection.commit()
+    return path
+
+
+def indexed_sources(path: Path) -> set[str]:
+    """The sources the index still holds rows for (all three tables at once)."""
+    with closing(sqlite3.connect(path)) as connection:
+        found = set()
+        for table in ("photos", "source_state", "listing"):
+            found.update(row[0] for row in connection.execute(f"SELECT source FROM {table}"))
+        return found
 
 
 # -- adding an SMB share ----------------------------------------------------
@@ -307,6 +351,66 @@ def test_removing_an_unlisted_folder_changes_nothing():
     answer = manager(settings, FakeHelper()).remove_local_folder("/srv/zzz")
     assert settings.writes == []
     assert answer["unchanged"] is True
+
+
+# -- a removal also forgets the source in the photo index ---------------------
+
+
+def test_removing_a_share_forgets_it_in_the_photo_index(tmp_path) -> None:
+    """The Sources tab lists every source the index holds, not only the
+    configured ones: without pruning the index, a removed share would stay on
+    screen forever -- unmounted, with a stale count and no way to remove it
+    again. The engine keeps the rows until someone asks it to forget them."""
+    index = seeded_index(tmp_path, "f", "g")
+    settings = FakeSettings({"extra_local_paths": "/mnt/attic=attic,/mnt/phrame/f=f"})
+    manager(settings, FakeHelper(), index=index).remove_share("/mnt/phrame/f")
+    assert indexed_sources(index) == {"g"}
+    # the configuration entry is gone too -- both halves of the removal
+    assert settings.writes == [{"extra_local_paths": "/mnt/attic=attic"}]
+
+
+def test_removing_a_local_folder_forgets_it_under_its_label(tmp_path) -> None:
+    index = seeded_index(tmp_path, "pics", "other")
+    settings = FakeSettings({"extra_local_paths": "/srv/pics=pics"})
+    manager(settings, FakeHelper(), index=index).remove_local_folder("/srv/pics")
+    assert indexed_sources(index) == {"other"}
+
+
+def test_an_unlabelled_folder_is_forgotten_under_its_own_name(tmp_path) -> None:
+    """Without a label the engine indexes the folder under its own name, so
+    that is the name the removal has to forget."""
+    index = seeded_index(tmp_path, "pics")
+    settings = FakeSettings({"extra_local_paths": "/srv/pics"})
+    manager(settings, FakeHelper(), index=index).remove_local_folder("/srv/pics")
+    assert indexed_sources(index) == set()
+
+
+def test_a_removal_whose_settings_write_fails_leaves_the_index_alone(tmp_path) -> None:
+    """The entry stays in the configuration (the write failed, the share is
+    only a warning), so the source is still configured and must stay indexed."""
+    index = seeded_index(tmp_path, "f")
+    settings = FakeSettings({"extra_local_paths": "/mnt/phrame/f=f"}, fail_writes=True)
+    answer = manager(settings, FakeHelper(), index=index).remove_share("/mnt/phrame/f")
+    assert "warning" in answer
+    assert indexed_sources(index) == {"f"}
+
+
+def test_an_unlisted_removal_changes_nothing_in_the_index(tmp_path) -> None:
+    """Nothing left the list, so no name can be derived from an entry -- the
+    index is left exactly as it was rather than guessed at."""
+    index = seeded_index(tmp_path, "f")
+    settings = FakeSettings({"extra_local_paths": ""})
+    manager(settings, FakeHelper(), index=index).remove_share("/mnt/phrame/f")
+    assert indexed_sources(index) == {"f"}
+
+
+def test_a_missing_index_is_not_created(tmp_path) -> None:
+    """A frame whose engine never wrote an index (or a test): the removal must
+    not fabricate an empty database file at the index path."""
+    index = tmp_path / "photos.db"
+    settings = FakeSettings({"extra_local_paths": "/mnt/phrame/f=f"})
+    manager(settings, FakeHelper(), index=index).remove_share("/mnt/phrame/f")
+    assert not index.exists()
 
 
 # -- what the Sources tab shows -----------------------------------------------
