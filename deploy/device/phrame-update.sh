@@ -98,13 +98,12 @@ mark_update_start() {
     log "update in progress, marking display"
 }
 
-# Remove the update marker when work is complete or failed
-mark_update_end() {
-    rm -f "$UPDATE_MARKER"
-}
-
-# Ensure marker is cleaned up even on error
-trap mark_update_end EXIT
+# The marker is removed on every exit path -- success, failure or signal -- so
+# the display never stays stuck on the update image and power-off is never
+# blocked forever. An inline command rather than a named function: shellcheck's
+# reachability analysis does not count a function referenced only by a trap as
+# used (SC2317), and the cleanup is one `rm`.
+trap 'rm -f "$UPDATE_MARKER"' EXIT
 
 # --- fleet configuration (a second, independently signed release channel) ------
 # The fleet-config repo (phrame-fleet-config) carries its own signed v* tags.
