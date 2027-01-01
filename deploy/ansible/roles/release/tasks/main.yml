@@ -31,7 +31,6 @@
   ansible.builtin.set_fact:
     phrame_engine_tarball: >-
       {{ phrame_engine_tarball or (phrame_repo_root + '/deploy/device/dist/epiframe-src.tar.gz') }}
-    phrame_app_dir: /opt/phrame
     phrame_releases_dir: /opt/phrame/releases
 
 - name: Default the release label (engine version + repo sha)

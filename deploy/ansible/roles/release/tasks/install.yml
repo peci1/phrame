@@ -133,11 +133,17 @@
     dest: "{{ phrame_venv }}/bin/epiframe"
     mode: "0755"
 
-# The root side of the release stays root-owned later (link.yml); the code the
-# service user runs is its own.
-- name: Hand the app tree to the service user
+# The code the service user runs is its own: the new slot and the shared venv
+# (both built by root above). Deliberately NOT the whole /opt/phrame tree: a
+# recursive chown there also sweeps the root ownership of the *other* slots'
+# sudo sides, and sudo refuses an include file whose ownership it cannot trust
+# -- /etc/sudoers.d/phrame-* symlink through `current`, so a sweep would make
+# every fragment unparseable until the next release re-roots them (and a
+# rollback onto a swept slot would keep them rejected). link.yml re-chowns
+# the slot after the content trees land; services.yml re-roots its sudo side.
+- name: Hand the new slot and the venv to the service user
   ansible.builtin.file:
-    path: "{{ phrame_app_dir }}"
+    path: "{{ item }}"
     state: directory
     owner: "{{ phrame_user }}"
     group: "{{ phrame_group }}"
@@ -145,6 +151,9 @@
     # no mode: the file module then only chowns -- permissions are kept as
     # they were installed (`mode: preserve` is not valid for the file module
     # on the ansible-core the image and the frames run).
+  loop:
+    - "{{ phrame_release_dir }}"
+    - "{{ phrame_venv }}"
 
 - name: Refuse to run from inside the install tree
   ansible.builtin.shell:
