@@ -35,9 +35,10 @@ uninstalls what it just installed, and the frame is left exactly as it was. Afte
 a *removal* the same failure is only a warning -- the share is gone either way,
 and mounting it again to keep a list tidy would be worse than a stale entry the
 engine reports as an unavailable folder. A removal also forgets the source in
-the engine's photo index (see :meth:`Shares._forget_source`): the Sources tab
-lists every source the index holds, so a removed share whose indexed photos
-were kept would stay on screen forever.
+the engine's photo index and takes away its converted photos (see
+:meth:`Shares._forget_source`): the Sources tab lists every source the index
+holds, so a removed share whose indexed photos were kept would stay on screen
+forever, and the pre-convert cache it filled would go on eating the SD card.
 
 Drive needs no such care, because a folder is a plain list entry. But the engine
 refuses an **empty** folder list -- a required entry that became empty comes back
@@ -61,6 +62,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import sqlite3
 import subprocess
 from collections.abc import Callable, Mapping, Sequence
@@ -117,8 +119,13 @@ SHARE_FIELDS = ("name", "host", "share", "user", "domain")
 #: The engine's index tables that hold a source's rows -- the same three the
 #: engine's own ``PhotoIndex.keep_sources`` prunes. A removal forgets them for
 #: the removed source so the Sources tab (which lists every indexed source) and
-#: the Events tab (grouped from the same rows) drop it at once.
+#: the Events tab (grouped from the same rows) drop it at once. The source's
+#: ``conversion_status`` records go with them in the same write.
 INDEX_TABLES = ("photos", "source_state", "listing")
+
+#: The pre-convert cache directory overridable for tests; by default it is
+#: ``preconvert`` beside the photo index (see :func:`_default_cache_dir`).
+PRECONVERT_ENV = "PHRAME_PRECONVERT_DIR"
 
 # The runner seam: the argv and what to feed the helper's stdin (empty for the
 # commands that need no password). The same shape as ``webui.phrame_webui.wifi``,
@@ -239,6 +246,7 @@ class Shares:
         gid: int | None = None,
         unit_dir: Path | None = None,
         index: str | Path | None = None,
+        cache: str | Path | None = None,
     ) -> None:
         self._settings = settings
         self._helper = helper or helper_path()
@@ -247,6 +255,9 @@ class Shares:
         # there too (see ``_forget_source``), the same file the Sources tab
         # reads (``PHRAME_PHOTO_INDEX``, else the engine's data dir)
         self._index = Path(index) if index is not None else _default_index()
+        # where the pre-convert watcher keeps the converted display files: a
+        # removed source takes its folder here with it (see ``_forget_source``)
+        self._cache = Path(cache) if cache is not None else _default_cache_dir(self._index)
         # where systemd keeps the units the share helper installed; the only
         # thing that tells a configured ``extra_local_paths`` entry being a
         # share from one being a plain folder (overridable for tests)
@@ -479,10 +490,23 @@ class Shares:
         The switch goes in the same change: the engine validates a *changed* entry
         even while its dependency is off, so a folder added to a frame with Drive
         off has to arrive together with the switch that turns it on.
+
+        A pasted *link* is reduced to the folder id it carries before it is
+        written, so the configuration holds ids and never URLs: a link's ``/u/N/``
+        prefix and its query tail (``?resourcekey=...``) belong to the way the
+        owner reached the folder, not to the folder itself. The same folder then
+        pasted twice -- once as a link, once as an id -- is one entry, not two,
+        which a plain string comparison would have missed. Whether Google knows
+        the folder stays the engine's question (it validates on write); what is
+        settled here is the shape, with the same patterns the engine's own
+        ``folder_id`` uses, so an unreadable value is refused at once instead of
+        coming back as a 400 from the engine.
         """
-        target = _clean_folder(folder)
+        target = drive_folder_id(_clean_folder(folder))
+        if not target:
+            raise ShareError("not a Google Drive folder id or link")
         folders = entries.parse(self._settings.setting(DRIVE_FOLDERS))
-        if target in folders:
+        if any(drive_folder_id(item) == target for item in folders):
             return {"ok": True, "folder": target, "folders": folders, "unchanged": True}
         folders = [*folders, target]
         self._settings.set_settings({DRIVE_FOLDERS: entries.SEPARATOR.join(folders), USE_DRIVE: 1})
@@ -531,7 +555,8 @@ class Shares:
         return answer
 
     def _forget_source(self, name: str) -> None:
-        """Forget the indexed photos of a removed source, ``name``.
+        """Forget a removed source, ``name``: its index rows, its conversion
+        records and its converted photos in the pre-convert cache.
 
         Removing the configuration entry stops the engine *reading* the folder,
         but the photos it already indexed stay in the index until someone asks
@@ -539,23 +564,68 @@ class Shares:
         schedule), and the Sources tab lists every source the index holds -- so
         without this the removed share would stay on screen forever, unmounted,
         with a stale count. The same three tables the engine's own
-        ``keep_sources`` prunes are cleared here, in one short write: the index
-        is WAL with a busy timeout (engine patch 0024), so the engine's own
-        writes and this one take turns.
+        ``keep_sources`` prunes are cleared here, together with the source's
+        ``conversion_status`` records (an index predating the pre-convert
+        watcher has no such table), in one short write: the index is WAL with a
+        busy timeout (engine patch 0024), so the engine's own writes and this
+        one take turns.
+
+        The converted photos themselves live under the source's own folder in
+        the pre-convert cache (:mod:`epiframe.update.precache`, engine patch
+        0005), so that folder goes with them (see :meth:`_drop_cache`) -- the
+        2027-01-02 case, where a removed share's cache went on eating the SD
+        card long after the share was gone.
 
         Never raises: the removal itself succeeded, and a stale row is the lesser
         evil of failing the whole request -- the warning is logged and the next
         tab refresh shows whatever the index says.
         """
+        self._drop_cache(name)
         if not name or not self._index.exists():
             return
         try:
             with closing(sqlite3.connect(self._index, timeout=BUSY_TIMEOUT_SECONDS)) as connection:
                 for table in INDEX_TABLES:
                     connection.execute(f"DELETE FROM {table} WHERE source = ?", (name,))
+                if connection.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table'"
+                    " AND name = 'conversion_status'"
+                ).fetchone():
+                    connection.execute("DELETE FROM conversion_status WHERE source = ?", (name,))
                 connection.commit()
         except sqlite3.Error as error:
             logger.warning("removed source %s, but the index still holds it: %s", name, error)
+
+    def _drop_cache(self, name: str) -> None:
+        """Remove the pre-convert cache folder of the removed source ``name``.
+
+        The watcher stores every photo's converted display files under
+        ``<cache>/<source>/<fingerprint>/<hash>`` (the engine's
+        :func:`epiframe.update.precache.entry`), so the source's folder *is*
+        the removed source's converted photos, and deleting it is what gives
+        the SD card space back -- the cache is derived from the index, so
+        nothing else is ever lost with it.
+
+        A source name comes from a label or a folder name the owner configured;
+        anything that is not a single path component (a ``/``, a ``.``) is
+        refused here rather than resolved -- the removal must never walk out of
+        the cache, whatever the configuration holds. Never raises either: a
+        folder that will not go away (permissions, a second reader) leaves the
+        quota sweep to reclaim it later, and says so in the journal.
+        """
+        if not name or "/" in name or name in (".", ".."):
+            return
+        folder = self._cache / name
+        if not folder.is_dir():
+            return
+        try:
+            shutil.rmtree(folder)
+        except OSError as error:
+            logger.warning(
+                "removed source %s, but its cache folder is still there: %s", name, error
+            )
+        else:
+            logger.info("removed the pre-convert cache of source %s", name)
 
     def _rollback(self, mount_point: str) -> str | None:
         """Take back a share the engine refused; ``None`` when it worked.
@@ -572,6 +642,18 @@ class Shares:
             return str(error)
         logger.info("the share at %s was taken back after a refused settings change", mount_point)
         return None
+
+
+def _default_cache_dir(index: Path) -> Path:
+    """The pre-convert cache of the frame whose photo index is ``index``.
+
+    The engine puts its cache at ``preconvert`` inside its data directory --
+    the same directory that holds the photo index (:func:`epiframe.update.
+    precache.cache_dir`, engine patch 0005) -- so on a frame it is simply the
+    ``preconvert`` folder beside the index file this module already prunes
+    (``PHRAME_PRECONVERT_DIR`` overrides it for tests).
+    """
+    return Path(os.environ.get(PRECONVERT_ENV) or index.parent / "preconvert")
 
 
 def _source_name(entry: str) -> str:

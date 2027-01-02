@@ -21,6 +21,11 @@ host otherwise:
   lists every indexed source, so a removed share whose indexed rows were kept
   would stay on screen forever -- and nothing is ever written to an index that
   does not exist;
+* a removal also takes the source's converted photos away: its folder in the
+  pre-convert cache (beside the index) and its ``conversion_status`` records
+  go with it, so a removed share stops eating the SD card (the 2027-01-02
+  Mamka case) -- and a source name that is not one path component never
+  touches the cache;
 * an unreachable engine leaves the Sources tab usable, not broken.
 """
 
@@ -119,8 +124,14 @@ def manager(
     *,
     unit_dir: Path = NO_UNITS,
     index: Path = NO_INDEX,
+    cache: Path | None = None,
 ) -> Shares:
-    """A ``Shares`` wired to the fakes, with a fixed uid/gid for determinism."""
+    """A ``Shares`` wired to the fakes, with a fixed uid/gid for determinism.
+
+    ``cache`` pins the pre-convert cache folder; left at ``None`` the manager
+    derives it from the index (``<index dir>/preconvert``, the frame's own
+    shape), which is what the cache tests exercise.
+    """
     return Shares(
         settings,
         helper="/usr/local/bin/phrame-smb",
@@ -129,6 +140,7 @@ def manager(
         gid=1000,
         unit_dir=unit_dir,
         index=index,
+        cache=cache,
     )
 
 
@@ -153,7 +165,7 @@ def seeded_index(tmp_path: Path, *sources: str) -> Path:
 def indexed_sources(path: Path) -> set[str]:
     """The sources the index still holds rows for (all three tables at once)."""
     with closing(sqlite3.connect(path)) as connection:
-        found = set()
+        found: set[str] = set()
         for table in ("photos", "source_state", "listing"):
             found.update(row[0] for row in connection.execute(f"SELECT source FROM {table}"))
         return found
@@ -413,6 +425,103 @@ def test_a_missing_index_is_not_created(tmp_path) -> None:
     assert not index.exists()
 
 
+# -- a removal also takes the source's converted photos away -------------------
+
+
+def seeded_cache(tmp_path: Path, *sources: str) -> Path:
+    """A pre-convert cache in the engine's own shape: one folder per source
+    (``<cache>/<source>/<fingerprint>/<hash>/final.jpg``, patch 0005), beside
+    the index file ``seeded_index`` writes."""
+    root = tmp_path / "preconvert"
+    for source in sources:
+        folder = root / source / "fingerprint0" / "abcd1234"
+        folder.mkdir(parents=True)
+        (folder / "final.jpg").write_bytes(b"jpeg")
+    return root
+
+
+def test_removing_a_share_removes_its_converted_photos(tmp_path) -> None:
+    """The 2027-01-02 case: the Mamka share was removed but its pre-convert
+    cache folder (11 MB on the frame) went on eating the SD card. The cache
+    sits beside the index and its per-source folder *is* the source's
+    converted photos, so the removal takes it away -- and only it: the other
+    sources' entries stay."""
+    index = seeded_index(tmp_path, "f", "g")
+    cache = seeded_cache(tmp_path, "f", "g")
+    settings = FakeSettings({"extra_local_paths": "/mnt/phrame/f=f,/mnt/phrame/g=g"})
+    manager(settings, FakeHelper(), index=index).remove_share("/mnt/phrame/f")
+    assert not (cache / "f").exists()
+    assert (cache / "g" / "fingerprint0" / "abcd1234" / "final.jpg").is_file()
+
+
+def test_removing_a_local_folder_removes_its_converted_photos(tmp_path) -> None:
+    """Same for a plain local folder: the source's folder in the cache goes
+    with its configuration entry."""
+    index = seeded_index(tmp_path, "pics")
+    cache = seeded_cache(tmp_path, "pics", "other")
+    settings = FakeSettings({"extra_local_paths": "/srv/pics=pics"})
+    manager(settings, FakeHelper(), index=index).remove_local_folder("/srv/pics")
+    assert not (cache / "pics").exists()
+    assert (cache / "other" / "fingerprint0" / "abcd1234" / "final.jpg").is_file()
+
+
+def test_the_conversion_records_of_a_removed_source_go_too(tmp_path) -> None:
+    """The watcher's ``conversion_status`` rows describe photos of a source
+    that no longer exists; they are deleted in the same write as the index
+    rows, so a source added again starts from a clean record."""
+    index = tmp_path / "photos.db"
+    with closing(sqlite3.connect(index)) as connection:
+        connection.executescript(
+            "CREATE TABLE photos (source TEXT, id TEXT);"
+            "CREATE TABLE source_state (source TEXT, key TEXT, value TEXT);"
+            "CREATE TABLE listing (source TEXT, file TEXT);"
+            "CREATE TABLE conversion_status (source TEXT, id TEXT, status TEXT);"
+        )
+        connection.execute("INSERT INTO photos VALUES ('f', 'a.jpg')")
+        connection.execute("INSERT INTO conversion_status VALUES ('f', 'a.jpg', 'converted')")
+        connection.execute("INSERT INTO conversion_status VALUES ('g', 'b.jpg', 'converted')")
+        connection.commit()
+    settings = FakeSettings({"extra_local_paths": "/mnt/phrame/f=f"})
+    manager(settings, FakeHelper(), index=index).remove_share("/mnt/phrame/f")
+    with closing(sqlite3.connect(index)) as connection:
+        rows = connection.execute("SELECT source FROM conversion_status").fetchall()
+    assert rows == [("g",)]
+
+
+def test_a_source_name_that_is_not_a_path_component_never_touches_the_cache(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A label reaches the cache path resolution verbatim, and a hand-written
+    configuration could carry one that is not a single path component (``..``
+    walks out of the cache). The removal must refuse such a name instead of
+    deleting whatever it resolves to -- here, the frame's own data folder."""
+    index = tmp_path / "photos.db"
+    (tmp_path / "precious.txt").write_text("the engine's data dir, more or less")
+    monkeypatch.setenv("PHRAME_PRECONVERT_DIR", str(tmp_path / "preconvert"))
+    settings = FakeSettings({"extra_local_paths": "/srv/pics=.."})
+    manager(settings, FakeHelper(), index=index).remove_local_folder("/srv/pics")
+    assert (tmp_path / "precious.txt").exists()
+    # the configuration entry is gone like any other removal -- only the cache
+    # walk-out is refused
+    assert settings.values["extra_local_paths"] == ""
+
+
+def test_the_cache_folder_is_read_from_the_environment_for_tests(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``PHRAME_PRECONVERT_DIR`` is the seam the frame's own deployment and
+    tests both use to say where the cache lives, the way ``PHRAME_PHOTO_INDEX``
+    says where the index is."""
+    index = seeded_index(tmp_path, "f")
+    elsewhere = tmp_path / "somewhere" / "cache"
+    elsewhere.mkdir(parents=True)
+    (elsewhere / "f" / "x").mkdir(parents=True)
+    monkeypatch.setenv("PHRAME_PRECONVERT_DIR", str(elsewhere))
+    settings = FakeSettings({"extra_local_paths": "/mnt/phrame/f=f"})
+    manager(settings, FakeHelper(), index=index).remove_share("/mnt/phrame/f")
+    assert not (elsewhere / "f").exists()
+
+
 # -- what the Sources tab shows -----------------------------------------------
 
 
@@ -618,3 +727,60 @@ def test_the_configured_folders_carry_their_link_name_and_owner() -> None:
     assert rows[1]["link"] == "https://drive.google.com/drive/folders/unscanned-folder-id"
     assert rows[1]["name"] == ""
     assert rows[1]["owner_name"] == ""
+
+
+# -- adding a folder: a pasted link is stored as the folder id ----------------
+
+
+def test_a_pasted_link_is_stored_as_the_folder_id() -> None:
+    """The 2027-01-02 case: the owner pasted a full Drive link -- with its
+    ``/u/N/`` prefix and its ``?resourcekey=`` tail -- and the configuration
+    must hold the bare folder id, not the URL: the prefix and the tail belong
+    to how the folder was reached, not to the folder itself."""
+    folder_id = "0Bxp2EdN7Gf1BfnkwV2pNeTk0R2lUMHhiX1BKQURpajBvLXp6MjBHc2k3NTZ3ZzNaSzUxMFE"
+    link = f"https://drive.google.com/drive/u/3/folders/{folder_id}?resourcekey=0-0QiIbKUoDX"
+    settings = FakeSettings({"drive_folders": "", "use_drive": "0"})
+    result = manager(settings, FakeHelper()).add_drive_folder(link)
+    assert result["ok"] is True
+    assert result["folder"] == folder_id
+    assert settings.values["drive_folders"] == folder_id
+    assert settings.values["use_drive"] == "1"
+
+
+def test_the_same_folder_as_id_and_link_is_one_entry() -> None:
+    """Duplicate detection sees through the shape: a folder configured as a
+    link and then added as its id -- or the other way round -- is one entry,
+    not two. The engine would list it once (it normalises too), but the
+    Sources tab would show two rows."""
+    folder_id = "1AbCdEf_123456789"
+    link = f"https://drive.google.com/drive/folders/{folder_id}"
+    settings = FakeSettings({"drive_folders": link, "use_drive": "1"})
+    assert manager(settings, FakeHelper()).add_drive_folder(folder_id)["unchanged"] is True
+    assert settings.writes == []
+    settings = FakeSettings({"drive_folders": folder_id, "use_drive": "1"})
+    assert manager(settings, FakeHelper()).add_drive_folder(link)["unchanged"] is True
+    assert settings.writes == []
+
+
+def test_a_value_that_is_neither_id_nor_link_is_refused_at_once() -> None:
+    """The shape is settled locally, with the same patterns the engine's
+    ``folder_id`` uses, instead of travelling to the engine and coming back
+    as a 400 -- and nothing is written for a value the tab already knows is
+    not a folder."""
+    settings = FakeSettings({"drive_folders": "", "use_drive": "0"})
+    with pytest.raises(ShareError, match="folder id or link"):
+        manager(settings, FakeHelper()).add_drive_folder("https://example.com/photos")
+    assert settings.writes == []
+
+
+def test_a_removal_still_matches_the_configured_entry_verbatim() -> None:
+    """Normalisation is an add-time concern: a removal sends back the very
+    entry the tab shows -- which on a config written before the normalisation
+    may still be a link -- and the engine matches that entry as it stands."""
+    folder_id = "1AbCdEf_123456789"
+    link = f"https://drive.google.com/drive/folders/{folder_id}"
+    settings = FakeSettings({"drive_folders": link, "use_drive": "1"})
+    result = manager(settings, FakeHelper()).remove_drive_folder(link)
+    assert result["folder"] == link
+    assert settings.values["drive_folders"] == ""
+    assert settings.values["use_drive"] == "0"
