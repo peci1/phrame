@@ -40,24 +40,38 @@ from .config import ShareConfig
 MOUNT_TIMEOUT_SECONDS = 60
 
 
+#: The characters systemd keeps verbatim in a unit name. Everything else --
+#: including a literal ``-`` (in a mount unit name an unescaped ``-`` stands for
+#: a ``/`` separator, so a real dash is escaped to keep the name reversible) and
+#: every non-ASCII character -- becomes ``\\xNN`` of its UTF-8 bytes. This is
+#: exactly what ``systemd-escape -p --suffix=mount`` produces, so the unit file
+#: this helper names is the one systemd expects for the path.
+_UNIT_NAME_SAFE = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789:_.")
+
+
 def unit_name_stem(mount_point: str) -> str:
     """The systemd unit-name stem for a mount point path (no ``.mount`` suffix).
 
-    ``/mnt/phrame/nas`` -> ``mnt-phrame-nas``: the leading ``/`` is dropped and
-    the rest become ``-``; any character that is not valid in a unit name is
-    escaped as ``\\xNN``. (``ShareConfig`` already restricts mount points to
-    safe characters, so the escape path is a safety net, not the common case.)
+    Reproduces ``systemd-escape -p --suffix=mount``: the path is split at ``/``,
+    every character outside :data:`_UNIT_NAME_SAFE` is escaped as ``\\xNN`` of
+    its UTF-8 bytes, and the components are joined with ``-`` -- the separator
+    that stands for the ``/`` the split removed. ``/mnt/phrame/nas`` ->
+    ``mnt-phrame-nas``; a folder with diacritics (``Šumava`` -> ``\\xc5\\xa0umava``)
+    or a literal dash (``a-b`` -> ``a\\x2db``) is escaped the way systemd spells
+    it, so the unit name maps back to the path unambiguously.
     """
-    stem = mount_point.replace("/", "-")
-    if stem.startswith("-"):
-        stem = stem[1:]
-    escaped: list[str] = []
-    for char in stem:
-        if char.isalnum() or char in "._:-":
-            escaped.append(char)
-        else:
-            escaped.extend(f"\\x{byte:02x}" for byte in char.encode("utf-8"))
-    return "".join(escaped)
+    stem: list[str] = []
+    for component in mount_point.split("/"):
+        if not component:
+            continue  # the leading slash (and any empty component) carries no name
+        if stem:
+            stem.append("-")
+        for char in component:
+            if char in _UNIT_NAME_SAFE:
+                stem.append(char)
+            else:
+                stem.extend(f"\\x{byte:02x}" for byte in char.encode("utf-8"))
+    return "".join(stem)
 
 
 def _options(share: ShareConfig, credentials_path: str | None) -> str:

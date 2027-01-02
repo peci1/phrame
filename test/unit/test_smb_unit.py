@@ -32,6 +32,20 @@ class TestUnitNameStem:
         # ShareConfig would reject these; the helper is correct on its own
         assert unit_name_stem("/mnt/my share") == "mnt-my\\x20share"
 
+    def test_escapes_non_ascii_like_systemd_escape(self) -> None:
+        # the owner's share: a diacritic folder must come out exactly as
+        # ``systemd-escape -p --suffix=mount`` spells it, or systemd would not
+        # recognise the unit name as covering the path (verified on the frame:
+        # Š -> \xc5\xa0, Á -> \xc3\x81)
+        assert unit_name_stem("/mnt/phrame/Šumava") == "mnt-phrame-\\xc5\\xa0umava"
+        assert unit_name_stem("/mnt/phrame/Á") == "mnt-phrame-\\xc3\\x81"
+
+    def test_escapes_a_literal_dash_like_systemd_escape(self) -> None:
+        # an unescaped ``-`` in a mount unit name stands for a ``/`` separator,
+        # so a real dash is escaped to keep the name reversible (systemd-escape
+        # turns /mnt/a-b into mnt-a\x2db)
+        assert unit_name_stem("/mnt/phrame/a-b") == "mnt-phrame-a\\x2db"
+
 
 class TestMountUnit:
     def test_structure(self) -> None:

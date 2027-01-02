@@ -25,12 +25,12 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, fields
 
-# characters safe in a systemd unit-name component, a CIFS option value or a
-# credentials key: no shell metacharacters, no unit-name escapes, no separators.
-# Matched with fullmatch() so a trailing newline ("share\n") cannot slip through.
+# characters safe in a CIFS option value, a hostname, a domain or an iocharset:
+# no shell metacharacters, no unit-name escapes, no separators. Matched with
+# fullmatch() so a trailing newline ("share\n") cannot slip through. These are
+# the *protocol* values, ASCII by spec; a share's name and its mount point are
+# real-world names and go through :func:`_safe_token` instead.
 _SAFE = re.compile(r"[A-Za-z0-9._-]+")
-# an absolute mount point made of safe path characters (no "..", no spaces)
-_SAFE_PATH = re.compile(r"/[A-Za-z0-9._/-]*")
 # SMB protocol versions mount.cifs accepts
 _SMB_VERSION = re.compile(r"(NT1|[23](\.\d+){0,2})")
 # What a folder inside a share may carry beyond letters and digits: the
@@ -48,6 +48,21 @@ def _require_safe(value: str, field: str) -> None:
         raise ShareConfigError(
             f"{field} {value!r} may only contain letters, digits, '.', '_' and '-'"
         )
+
+
+def _safe_token(value: str) -> bool:
+    """Whether ``value`` is a single safe component: letters of any script,
+    digits, '.', '_' and '-'.
+
+    A share's *name* and each folder of its *mount point* are real-world names
+    (``Šumava``, ``Rodinné``), so letters of any script are allowed -- the same
+    latitude the prefixpath folders below a share get. What stays out is what
+    would break the places the value lands: a line break or control character
+    (a systemd unit value or a credentials line ends there), a path separator,
+    and the engine's ``extra_local_paths`` delimiters ',' (the list) and '='
+    (the path=label split). An empty value is not a token.
+    """
+    return bool(value) and all(char.isalnum() or char in "._-" for char in value)
 
 
 def _require_share(value: str) -> None:
@@ -109,7 +124,10 @@ class ShareConfig:
     extra_options: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
-        _require_safe(self.name, "name")
+        if not _safe_token(self.name):
+            raise ShareConfigError(
+                f"name {self.name!r} may only contain letters, digits, '.', '_' and '-'"
+            )
         _require_safe(self.host, "host")
         _require_share(self.share)
         self._require_mount_point()
@@ -127,10 +145,22 @@ class ShareConfig:
             raise ShareConfigError(f"smb_version {self.smb_version!r} is not a valid version")
 
     def _require_mount_point(self) -> None:
-        if not _SAFE_PATH.fullmatch(self.mount_point) or ".." in self.mount_point.split("/"):
+        if not self.mount_point.startswith("/"):
+            raise ShareConfigError(f"mount_point {self.mount_point!r} is not an absolute path")
+        components = self.mount_point.split("/")
+        if ".." in components:
             raise ShareConfigError(f"mount_point {self.mount_point!r} is not a safe absolute path")
         if self.mount_point != "/" and self.mount_point.endswith("/"):
             raise ShareConfigError("mount_point must not end with '/'")
+        # each folder of the path is a real-world name (``Šumava``), so letters of
+        # any script are fine; the unit name this produces is escaped the way
+        # systemd spells it (see ``unit.unit_name_stem``)
+        for component in components:
+            if component and not _safe_token(component):
+                raise ShareConfigError(
+                    f"mount_point {self.mount_point!r} may only contain letters, digits, "
+                    f"'.', '_' and '-' in each folder"
+                )
 
     def _require_user(self) -> None:
         # the credentials file is key=value per line; a newline or '=' in the
@@ -185,7 +215,13 @@ class ShareConfig:
         options the last one wins).
         """
         options = ["ro", f"iocharset={self.iocharset}"]
-        if not self.is_guest:
+        if self.is_guest:
+            # an anonymous share: ask for a guest session outright. Without it
+            # mount.cifs logs in as the user running the mount (root here) with
+            # an empty password and only works if the server happens to map that
+            # to a guest; ``guest`` is the option that says "anonymous" itself.
+            options.append("guest")
+        else:
             options.append(f"uid={self.uid if self.uid is not None else 0}")
             options.append(f"gid={self.gid if self.gid is not None else 0}")
         if self.smb_version:

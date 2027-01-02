@@ -32,8 +32,37 @@ class TestValidConfig:
         assert not config.is_guest
         assert config.cifs_options() == ["ro", "iocharset=utf8", "uid=1000", "gid=1000"]
 
-    def test_guest_options_have_no_uid_gid(self) -> None:
-        assert share().cifs_options() == ["ro", "iocharset=utf8"]
+    def test_guest_options_ask_for_a_guest_session(self) -> None:
+        # an anonymous share gets ``guest`` so the mount does not depend on the
+        # server mapping a wrong-user login to guest, and no uid/gid (a guest
+        # session has no authenticated user to own the files)
+        assert share().cifs_options() == ["ro", "iocharset=utf8", "guest"]
+        options = share().cifs_options()
+        assert not any(option.startswith("uid=") for option in options)
+        assert not any(option.startswith("gid=") for option in options)
+
+    def test_authenticated_options_have_no_guest(self) -> None:
+        # the ``guest`` option is only for anonymous shares
+        config = share(user="alice", password="s3cret", uid=1000, gid=1000)
+        assert "guest" not in config.cifs_options()
+
+    def test_name_and_mount_point_carry_letters_of_any_script(self) -> None:
+        # the owner's share: a diacritic name and the mount point derived from it
+        config = share(name="Šumava", mount_point="/mnt/phrame/Šumava")
+        assert config.name == "Šumava"
+        assert config.mount_unit_name == "mnt-phrame-\\xc5\\xa0umava.mount"
+
+    def test_name_still_rejects_delimiters_and_separators(self) -> None:
+        # the relaxation is for letters of any script, not for the characters
+        # that would break the credentials file, the unit or the engine's list
+        for bad in ("a,b", "a=b", "a/b", "a b", "a\nb", "a\tb", ""):
+            with pytest.raises(ShareConfigError):
+                share(name=bad)
+
+    def test_mount_point_folder_rejects_unsafe_characters(self) -> None:
+        for bad in ("/mnt/a,b", "/mnt/a=b", "/mnt/a b", "/mnt/$(x)", "/mnt/a\nb"):
+            with pytest.raises(ShareConfigError):
+                share(mount_point=bad)
 
     def test_read_only_by_default(self) -> None:
         # the frame reads photos from the share and never writes to it (the
@@ -53,6 +82,7 @@ class TestValidConfig:
         assert config.cifs_options() == [
             "ro",
             "iocharset=utf8",
+            "guest",  # a guest share (no user) asks for a guest session
             "vers=3.0",
             "noserverino",
         ]
