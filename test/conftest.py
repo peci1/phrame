@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import importlib
 import logging
+import os
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -34,6 +35,43 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 PLUGINS_DIR = ROOT / "plugins"
+
+
+@pytest.fixture(scope="session")
+def system_command_stubs(tmp_path_factory) -> Path:
+    """Failing ``systemctl`` and ``sudo`` for the :func:`no_host_system` guard.
+
+    Every command that reaches them is recorded in ``calls.log`` beside them,
+    so a test that trips over the guard can see what it reached for.
+    """
+    stub_dir = tmp_path_factory.mktemp("system-stubs")
+    script = (
+        "#!/bin/sh\n"
+        f'printf "%s\\n" "$(basename "$0") $*" >> "{stub_dir / "calls.log"}"\n'
+        "exit 1\n"
+    )
+    for name in ("systemctl", "sudo"):
+        stub = stub_dir / name
+        stub.write_text(script)
+        stub.chmod(0o755)
+    return stub_dir
+
+
+@pytest.fixture(autouse=True)
+def no_host_system(system_command_stubs: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The machine running the tests never sees a service command.
+
+    Tests must not change the systemd of the computer they run on -- nor pop
+    its authentication dialogs (``systemctl start`` of a unit the caller does
+    not own asks for a password on a desktop) -- so every ``systemctl`` and
+    ``sudo`` a test or the scripts under test reach goes to a failing stub
+    first. The suites that need a service command fake it themselves (a bash
+    function wins over the PATH); the Python side patches ``system.SYSTEMCTL``
+    or ``subprocess``.
+    """
+    monkeypatch.setenv(
+        "PATH", os.pathsep.join([str(system_command_stubs), os.environ["PATH"]])
+    )
 
 
 @pytest.fixture
