@@ -345,9 +345,11 @@ class WebUI:
         # folder rows -- one Drive entry on screen, not two.
         folders = overview.pop("drive_folders", None)
         meta = overview.pop("drive_meta", None)
+        root_stats = overview.pop("drive_root_stats", None)
         rows = drive_folder_rows(
             folders if isinstance(folders, list) else [],
             meta if isinstance(meta, dict) else {},
+            root_stats if isinstance(root_stats, dict) else {},
         )
         overview["drive_folders"] = rows
         drive: dict[str, object] | None = None

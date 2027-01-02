@@ -133,9 +133,15 @@ CONVERSION_MATCH = """
      AND cs.created = photos.created
 """
 
-# the same totals per source and per event: how many photos the group holds,
+# The same totals per source and per event: how many photos the group holds,
 # how many are converted and failed, and when the group's most recent record
-# was written (the freshness the "running" verdict reads)
+# was written (the freshness the "running" verdict reads).
+#
+# Both count the **kept copies only** -- the deduplicated set the slideshow draws
+# from and the watcher converts. A photo that loses the dedup (a family folder
+# shared both locally and in the cloud) is never converted, so counting it would
+# hold a source's bar open forever: the frame case of 2027-01-02, where Local
+# read "408 of 1425 converted" while its 1424 duplicates would never convert.
 SOURCE_CONVERSION_SQL = f"""
     SELECT photos.source, COUNT(*) AS count,
            SUM(cs.status = 'converted') AS converted,
@@ -143,6 +149,7 @@ SOURCE_CONVERSION_SQL = f"""
            MAX(cs.updated) AS updated
       FROM photos
     {CONVERSION_MATCH}
+     WHERE {_KEPT_COPY}
      GROUP BY photos.source
 """
 
@@ -164,6 +171,43 @@ EVENT_CONVERSION_SQL = f"""
 DRIVE_SOURCE = "Drive"
 DRIVE_META_PREFIX = "meta:"
 DRIVE_META_SQL = "SELECT key, value FROM source_state WHERE source = ? AND key LIKE ?"
+
+#: The ``source_state`` key prefix the engine stores each Drive photo's
+#: configured root folder under (``root:<photo id>`` -> folder id; the engine's
+#: ``epiframe.sources.drive.PHOTO_ROOT_KEY``). A photo's recorded path is
+#: relative to its own root, so with several configured folders the index
+#: cannot tell the roots apart from it -- the engine records the root of every
+#: photo, and the tab counts each configured folder separately through it.
+DRIVE_ROOT_PREFIX = "root:"
+
+# How much each configured Drive folder holds -- the same raw count a source
+# card shows -- and its date span. All Drive folders share the one ``Drive``
+# source, so this is the one place a per-folder number can come from.
+DRIVE_ROOT_STATS_SQL = f"""
+    SELECT ss.value AS root, COUNT(*) AS count,
+           MIN(photos.created) AS oldest, MAX(photos.created) AS newest
+      FROM photos
+      JOIN source_state ss
+        ON ss.source = photos.source AND ss.key = '{DRIVE_ROOT_PREFIX}' || photos.id
+     WHERE photos.source = '{DRIVE_SOURCE}'
+     GROUP BY ss.value
+"""
+
+# The same folders with the pre-convert watcher's progress on their kept photos
+# (the deduplicated set the watcher converts), so a folder card bars like any
+# source row. Kept copies only, like the per-source and per-event bars.
+DRIVE_ROOT_CONVERSION_SQL = f"""
+    SELECT ss.value AS root, COUNT(*) AS count,
+           SUM(cs.status = 'converted') AS converted,
+           SUM(cs.status = 'failed') AS failed,
+           MAX(cs.updated) AS updated
+      FROM photos
+      JOIN source_state ss
+        ON ss.source = photos.source AND ss.key = '{DRIVE_ROOT_PREFIX}' || photos.id
+    {CONVERSION_MATCH}
+     WHERE photos.source = '{DRIVE_SOURCE}' AND {_KEPT_COPY}
+     GROUP BY ss.value
+"""
 
 
 @dataclass(frozen=True)
@@ -236,6 +280,7 @@ class Sources:
                 events = [_event(row) for row in connection.execute(EVENTS_SQL)]
                 sources = [_source(row) for row in connection.execute(SOURCES_SQL)]
                 drive_meta = self._read_drive_meta(connection)
+                drive_root_stats = self._drive_root_stats(connection)
                 by_source, by_event = self._conversion_progress(connection)
         except sqlite3.Error as error:
             logger.info("cannot read the photo index %s: %s", self._index, error)
@@ -246,6 +291,7 @@ class Sources:
                 "focus": self._focus_dict(),
                 "excluded": self._excluded_list(),
                 "drive_meta": {},
+                "drive_root_stats": {},
                 "error": str(error),
             }
         return {
@@ -254,14 +300,57 @@ class Sources:
                 for source in sources
             ],
             "events": [
-                replace(event, conversion=by_event.get(event.name)).as_dict()
-                for event in events
+                replace(event, conversion=by_event.get(event.name)).as_dict() for event in events
             ],
             "total": sum(event.count for event in events),
             "focus": self._focus_dict(),
             "excluded": self._excluded_list(),
             "drive_meta": drive_meta,
+            "drive_root_stats": drive_root_stats,
         }
+
+    @staticmethod
+    def _drive_root_stats(
+        connection: sqlite3.Connection,
+    ) -> dict[str, dict[str, object]]:
+        """How much of the library each configured Drive folder holds.
+
+        All Drive folders share the one ``Drive`` source, so the per-source
+        query cannot split them; the engine records the root folder every photo
+        was listed under (``root:<photo id>``), which is what makes a per-folder
+        count possible -- the same raw count a source card shows, plus the date
+        span and the watcher's progress on the folder's kept photos.
+
+        An index the engine has not attributed to folders yet (no ``root:``
+        records -- one predating the recording, or a listing still running)
+        yields no stats for those folders and the tab falls back to the source's
+        totals; an index without the ``conversion_status`` table keeps its counts
+        and simply has no bars. Neither may take the whole tab down.
+        """
+        stats: dict[str, dict[str, object]] = {}
+        try:
+            rows = {row[0]: row for row in connection.execute(DRIVE_ROOT_STATS_SQL)}
+        except sqlite3.Error as error:
+            logger.debug("cannot read the Drive folder counts: %s", error)
+            return stats
+        conversion: dict[str, dict[str, object]] = {}
+        cutoff = (datetime.now() - CONVERSION_RUNNING_WINDOW).strftime(TIME_FORMAT)
+        try:
+            conversion = {
+                row[0]: _conversion(row, cutoff)
+                for row in connection.execute(DRIVE_ROOT_CONVERSION_SQL)
+            }
+        except sqlite3.Error as error:
+            logger.debug("cannot read the Drive folder conversion progress: %s", error)
+        for root, row in rows.items():
+            _root, count, oldest, newest = row
+            stats[root] = {
+                "count": int(count),
+                "oldest": oldest,
+                "newest": newest,
+                "conversion": conversion.get(root),
+            }
+        return stats
 
     @staticmethod
     def _conversion_progress(
@@ -272,7 +361,11 @@ class Sources:
         ``running`` is read off the records themselves: the watcher writes a
         row after every photo it converts, so a group whose most recent record
         is fresh *and* still has photos pending is being converted right now.
-        A finished or a stopped watcher leaves the bars off.
+        A finished group (or one whose watcher stopped) keeps only its
+        ``queued`` verdict -- the pending photos are still there, and the page
+        draws them as a dimmed bar rather than none. Both queries count the
+        kept copies only: a duplicate that loses the dedup is never converted,
+        so counting it would hold a source's bar open forever.
 
         An index without the ``conversion_status`` table (one predating the
         pre-convert watcher) yields no progress -- the bars are a convenience,
@@ -285,8 +378,7 @@ class Sources:
                 for row in connection.execute(SOURCE_CONVERSION_SQL)
             }
             by_event = {
-                row[0]: _conversion(row, cutoff)
-                for row in connection.execute(EVENT_CONVERSION_SQL)
+                row[0]: _conversion(row, cutoff) for row in connection.execute(EVENT_CONVERSION_SQL)
             }
         except sqlite3.Error as error:
             logger.debug("cannot read the conversion progress: %s", error)
@@ -404,22 +496,27 @@ def _conversion(row: tuple, cutoff: str) -> dict[str, object]:
     """One progress row (name, total, converted, failed, updated) as the dict
     the page draws the bar from.
 
-    ``running``: photos are still pending (not converted *or* failed -- a
-    failure is settled for the bar) *and* the group's most recent conversion
-    record is fresh: the watcher writes one per photo it passes, so a fresh
-    record means it is at work on this group right now. A record older than
-    the cutoff means the watcher stopped (or finished) a while ago.
+    ``queued``: photos are still pending (not converted *or* failed -- a
+    failure is settled for the bar). True whether the watcher is at work on
+    the group or has not reached it yet: the watcher converts newest first, so
+    a newly added source of old photos (the 2027-01-02 Mamka share) waits in
+    the queue a long time, and the page shows a dimmed bar instead of nothing.
+
+    ``running``: pending *and* the group's most recent conversion record is
+    fresh -- the watcher writes one per photo it passes, so a fresh record
+    means it is at work on this group right now. A record older than the
+    cutoff means the watcher stopped (or finished) a while ago.
     """
     _name, total, converted, failed, updated = row
     converted = int(converted or 0)
     failed = int(failed or 0)
+    pending = total > converted + failed
     return {
         "total": int(total),
         "converted": converted,
         "failed": failed,
-        "running": (
-            total > converted + failed and bool(updated) and str(updated) >= cutoff
-        ),
+        "running": (pending and bool(updated) and str(updated) >= cutoff),
+        "queued": pending,
     }
 
 

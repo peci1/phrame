@@ -146,6 +146,11 @@
   }
   .conv-fill { height: 100%; border-radius: 3px; background: #4a9eff; transition: width 0.6s ease; }
   .conv-label { color: #9a9a9a; font-size: 0.8rem; margin-top: 0.15rem; }
+  /* the queued state: photos are pending but the watcher has not reached the
+     group yet (it converts newest first) -- a dimmed fill and a muted label
+     say "waiting", clearly less urgent than the lit "converting" bar */
+  .conv-track.queued .conv-fill { background: #4a5568; }
+  .conv-track.queued + .conv-label { color: #6a6a6a; }
   /* a configured Drive folder links to its cloud folder; the link carries the
      folder's name and is the way out to Google Drive */
   .src-name a { color: #4a9eff; text-decoration: none; overflow-wrap: anywhere; }
@@ -243,6 +248,30 @@
   .lists-busy { opacity: 0.45; pointer-events: none; }
   /* inside a dimmed busy button the ring keeps its contrast */
   button.busy .spinner { border-color: rgba(255, 255, 255, 0.3); border-top-color: #fff; }
+
+  /* -- floating scroll controls -- */
+  /* A tab's view scrolls inside itself (the body never does), and a phone has
+     no Home/End key to jump with: these two buttons do the same jump as the
+     keys. Fixed over the bottom-right corner, shown only on a tab that
+     scrolls and only in the direction that is available -- the page toggles
+     ``shown``/``hidden`` (updateScrollFab in app.js). The round glyph is
+     inline SVG in currentColor, like the control buttons. */
+  #scroll-fab {
+    display: none; position: fixed; z-index: 4;
+    right: calc(0.9rem + env(safe-area-inset-right));
+    bottom: calc(0.9rem + env(safe-area-inset-bottom));
+    flex-direction: column; gap: 0.5rem;
+  }
+  #scroll-fab.shown { display: flex; }
+  #scroll-fab button {
+    width: 46px; height: 46px; border-radius: 50%; border: 0; padding: 0;
+    background: rgba(30, 30, 30, 0.9); color: #fff; cursor: pointer;
+    display: flex; align-items: center; justify-content: center;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5);
+  }
+  #scroll-fab button:active { background: #2c2c2c; }
+  #scroll-fab button.hidden { display: none; }
+  #scroll-fab button svg { width: 1.4rem; height: 1.4rem; }
 
   #toast {
     position: fixed; top: 12%; left: 50%; transform: translateX(-50%);

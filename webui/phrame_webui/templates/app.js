@@ -91,10 +91,100 @@
       if (name === "sources" || name === "events") loadSources();
       conversionTimerStop();
       if (conversionTabsActive(name)) conversionTimerStart();
+      updateScrollFab();
     }
     for (const tab of ["photos", "events", "sources", "wifi"]) {
       $("tab-" + tab).addEventListener("click", () => showTab(tab));
     }
+
+    // ---- scrolling within a tab ----
+    // The page body never scrolls: each tab's view is its own scroll
+    // container (``overflow-y: auto`` on the Events, Sources and Wi-Fi
+    // views). That is also why the browser's own scroll keys did nothing
+    // here -- they scroll the document, which has nothing to scroll. Two
+    // controls make the keys work: the keydown handler below (Home/End jump
+    // to an edge, PageUp/PageDown flip a screen, the arrow keys nudge a few
+    // rows -- all except while a text field has focus, where they move the
+    // cursor) and the floating buttons for a phone, which has no such keys.
+    // Each button shows only when its direction is available, and the pair
+    // only on a tab that scrolls at all.
+    const SCROLL_FAB_MIN = 32; // px of overflow before the buttons appear
+    const SCROLL_EDGE_EPS = 4; // px from an edge before that button shows
+    const SCROLL_ARROW_STEP = 40; // px per arrow press, a couple of list rows
+    // the tab's view when it is a scroll container with something to scroll;
+    // null on the photos tab (whose view does not scroll) and on a short list
+    function activeScrollContainer() {
+      const view = document.querySelector(".view.active");
+      if (!view) return null;
+      const overflow = getComputedStyle(view).overflowY;
+      if (overflow !== "auto" && overflow !== "scroll") return null;
+      return view.scrollHeight - view.clientHeight > SCROLL_EDGE_EPS ? view : null;
+    }
+    function updateScrollFab() {
+      const view = activeScrollContainer();
+      const room = view ? view.scrollHeight - view.clientHeight : 0;
+      const show = Boolean(view) && room > SCROLL_FAB_MIN;
+      $("scroll-fab").classList.toggle("shown", show);
+      // the short-circuit keeps a hidden cluster from reading the null view;
+      // with room > SCROLL_FAB_MIN and eps this small, at least one button
+      // always shows while the cluster does
+      $("scroll-top").classList.toggle("hidden", !(show && view.scrollTop > SCROLL_EDGE_EPS));
+      $("scroll-bottom").classList.toggle(
+        "hidden",
+        !(show && room - view.scrollTop > SCROLL_EDGE_EPS)
+      );
+    }
+    function scrollActiveViewTo(top) {
+      const view = activeScrollContainer();
+      if (view) view.scrollTo({ top: top, behavior: "smooth" });
+    }
+    $("scroll-top").addEventListener("click", () => scrollActiveViewTo(0));
+    $("scroll-bottom").addEventListener("click", () => {
+      const view = activeScrollContainer();
+      if (view) scrollActiveViewTo(view.scrollHeight);
+    });
+    document.addEventListener("keydown", (e) => {
+      const key = e.key;
+      const isEdge = key === "Home" || key === "End";
+      const isPage = key === "PageUp" || key === "PageDown";
+      const isNudge = key === "ArrowUp" || key === "ArrowDown";
+      if (!isEdge && !isPage && !isNudge) return;
+      // never while a field has focus: there the keys move the text cursor
+      const el = e.target;
+      const tag = el && el.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (el && el.isContentEditable) return;
+      const view = activeScrollContainer();
+      if (!view) return;
+      e.preventDefault();
+      if (isEdge) {
+        view.scrollTo({ top: key === "Home" ? 0 : view.scrollHeight, behavior: "smooth" });
+      } else if (isPage) {
+        // a screenful, the way the keys do on a document that does scroll
+        view.scrollBy({
+          top: (key === "PageUp" ? -1 : 1) * view.clientHeight,
+          behavior: "smooth",
+        });
+      } else {
+        // a few rows; "auto", so holding a key repeats crisply instead of
+        // piling smooth animations on each other
+        view.scrollBy({ top: (key === "ArrowUp" ? -1 : 1) * SCROLL_ARROW_STEP });
+      }
+    });
+    // the buttons follow the scroll itself, the window, the tab -- and the
+    // content: a list that loads after its tab opened grows the view, which
+    // no scroll or resize reports, so the scrollable views are watched for
+    // child changes (the async renders replace their rows)
+    for (const id of ["events-view", "sources-view", "wifi-view"]) {
+      $(id).addEventListener("scroll", updateScrollFab, { passive: true });
+    }
+    if (typeof MutationObserver !== "undefined") {
+      const scrollFabObserver = new MutationObserver(updateScrollFab);
+      for (const id of ["events-view", "sources-view", "wifi-view"]) {
+        scrollFabObserver.observe($(id), { childList: true, subtree: true });
+      }
+    }
+    window.addEventListener("resize", updateScrollFab);
 
     // ---- photos tab ----
     const photo = $("photo");
@@ -848,23 +938,22 @@
       }
       for (const share of list) box.appendChild(shareCard(share));
       for (const row of plainFolders) box.appendChild(localFolderCard(row));
-      // several folders: a photo's recorded path is relative to its own root,
-      // so the index cannot tell which folder a photo came from -- the source's
-      // totals travel on a plain line of their own, not on a caption
-      if (driveFolders.length > 1 && drive) {
+      // Every folder card carries its own count and date range: the index
+      // records which configured folder every photo came from, so a Drive
+      // folder stands for itself like a local folder's. Only an index that has
+      // not attributed the photos to folders yet (no per-folder counts on any
+      // card) falls back to the Drive source's totals -- on a plain line of
+      // their own for several folders, on the single folder's card.
+      const attributed = driveFolders.some(hasTotals);
+      if (!attributed && drive && driveFolders.length > 1) {
         const totalsLine = document.createElement("div");
         totalsLine.className = "wifi-section";
         totalsLine.textContent = sourceTotals(drive);
         box.appendChild(totalsLine);
-        // the per-folder conversion progress lives on the folder cards;
-        // several folders share one Drive source entry, so a converting
-        // source also bars this shared totals line
         appendConversionBar(totalsLine, drive.conversion);
       }
-      // a single folder is the whole source: its card carries the count and
-      // the date range too, so nothing is left on a separate Drive row
-      const totals = driveFolders.length === 1 ? drive : null;
-      for (const folder of driveFolders) box.appendChild(folderCard(folder, totals));
+      const fallback = !attributed && driveFolders.length === 1 ? drive : null;
+      for (const folder of driveFolders) box.appendChild(folderCard(folder, fallback));
     }
 
     // "1425 photos · 5. 5. 2018 – 28. 12. 2026" (localized, date only) -- the
@@ -889,21 +978,29 @@
     }
 
     // The pre-convert watcher's progress on one source or event, as a bar with
-    // a count label -- shown only while the watcher is converting this group
-    // (``running``): a photo is a minute or two on a slow card, and the bar is
-    // the owner's answer to "is it doing anything?". ``conv`` is the server's
-    // per-row progress dict (total/converted/failed/running); anything else
-    // (no progress, not running) renders nothing and the row looks as before.
+    // a count label, in two states. While the watcher is converting the group
+    // (``running``) the bar is lit and says "converting" -- a photo is a minute
+    // or two on a slow card, and the bar is the owner's answer to "is it doing
+    // anything?". A group with photos still pending but no fresh record
+    // (``queued``) gets a dimmed bar: the watcher converts newest first, so a
+    // newly added source of old photos waits a long time before its first
+    // conversion, and the dimmed bar says "waiting" instead of showing nothing
+    // at all. ``conv`` is the server's per-row progress dict
+    // (total/converted/failed/running/queued); a group with nothing pending
+    // renders nothing and the row looks as before.
     function conversionBar(conv) {
-      if (!conv || !conv.running || !conv.total) return null;
+      if (!conv || !conv.total || !(conv.running || conv.queued)) return null;
       const done = conv.converted || 0;
       const pct = Math.round((100 * done) / conv.total);
+      const text = (conv.running ? I18N.converting : I18N.queued)
+        .replace("{done}", String(done))
+        .replace("{total}", String(conv.total));
       const wrap = document.createElement("div");
       wrap.className = "conv-wrap";
       const track = document.createElement("div");
-      track.className = "conv-track";
+      track.className = conv.running ? "conv-track" : "conv-track queued";
       track.setAttribute("role", "progressbar");
-      track.setAttribute("aria-label", I18N.converting);
+      track.setAttribute("aria-label", text);
       track.setAttribute("aria-valuemin", "0");
       track.setAttribute("aria-valuemax", String(conv.total));
       track.setAttribute("aria-valuenow", String(done));
@@ -913,9 +1010,7 @@
       track.appendChild(fill);
       const label = document.createElement("div");
       label.className = "conv-label";
-      label.textContent = I18N.converting
-        .replace("{done}", String(done))
-        .replace("{total}", String(conv.total));
+      label.textContent = text;
       wrap.appendChild(track);
       wrap.appendChild(label);
       return wrap;
@@ -1047,18 +1142,22 @@
         name.textContent = label;
       }
       info.appendChild(name);
-      // who the folder belongs to, on the same line as the name; the count and
-      // date range stay on their own line when this is the only configured
-      // folder and so carries the whole source's totals
+      // who the folder belongs to, on the same line as the name
       const owner = row.owner_name || row.owner_email;
       if (owner) name.appendChild(document.createTextNode(" · " + owner));
-      if (totals) {
+      // the folder's own count and date range -- the index attributes every
+      // photo to the folder it came from -- so the card stands for itself in
+      // one row, like a local folder's; an index that has not attributed the
+      // photos to folders yet falls back to the handed-over totals (the Drive
+      // source's)
+      const shown = hasTotals(row) ? row : totals;
+      if (shown) {
         const detail = document.createElement("div");
         detail.className = "src-detail";
-        detail.textContent = sourceTotals(totals);
+        detail.textContent = sourceTotals(shown);
         info.appendChild(detail);
       }
-      appendConversionBar(info, totals && totals.conversion);
+      appendConversionBar(info, shown && shown.conversion);
       card.appendChild(info);
       card.appendChild(
         removeButton(

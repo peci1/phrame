@@ -200,6 +200,30 @@
     <div id="sources-message"></div>
   </div>
 
+  <!-- the floating scroll controls: a tab's view scrolls inside itself (the
+       page body never does), and a phone has no Home/End key to jump with --
+       these two buttons do the same jump. Each shows only when its direction
+       is available, and the cluster only on a tab that scrolls at all (the
+       page toggles ``shown``/``hidden``, see updateScrollFab in app.js). -->
+  <div id="scroll-fab">
+    <button id="scroll-top" aria-label="{{ S.scroll_top }}" title="{{ S.scroll_top }}">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+        <path d="M6 4.5h12" stroke-width="2.2" stroke-linecap="round"/>
+        <path d="M12 20V8" stroke-width="2.2" stroke-linecap="round"/>
+        <path d="M7 13l5-5 5 5" stroke-width="2.2" stroke-linecap="round"
+              stroke-linejoin="round"/>
+      </svg>
+    </button>
+    <button id="scroll-bottom" aria-label="{{ S.scroll_bottom }}" title="{{ S.scroll_bottom }}">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+        <path d="M6 19.5h12" stroke-width="2.2" stroke-linecap="round"/>
+        <path d="M12 4v12" stroke-width="2.2" stroke-linecap="round"/>
+        <path d="M7 11l5 5 5-5" stroke-width="2.2" stroke-linecap="round"
+              stroke-linejoin="round"/>
+      </svg>
+    </button>
+  </div>
+
   <div id="toast"></div>
   <script>
     const I18N = {{ i18n | safe }};

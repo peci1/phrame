@@ -812,8 +812,10 @@ def drive_folder_link(folder: str, info: Mapping[str, str] | None) -> str:
 
 
 def drive_folder_rows(
-    folders: Sequence[str], meta: Mapping[str, Mapping[str, str]]
-) -> list[dict[str, str]]:
+    folders: Sequence[str],
+    meta: Mapping[str, Mapping[str, str]],
+    stats: Mapping[str, Mapping[str, object]] | None = None,
+) -> list[dict[str, object]]:
     """The configured Drive folders as the Sources tab shows them.
 
     Each row carries the folder's cloud *link*, its *name* and *owner* (from the
@@ -821,17 +823,30 @@ def drive_folder_rows(
     configured value under ``folder`` -- what the remove request sends back, so
     the engine matches the very entry the owner configured. A folder the scan
     has not described yet simply shows without its name and owner.
+
+    ``stats`` (keyed by folder id, from :meth:`Sources._drive_root_stats`) adds
+    the folder's own photo *count*, *date range* and conversion *progress*, so
+    every folder card stands for itself like a local folder's -- the index
+    records which configured folder each photo came from. A folder the index has
+    not attributed yet carries no count (the tab then falls back to the Drive
+    source's totals).
     """
-    rows: list[dict[str, str]] = []
+    rows: list[dict[str, object]] = []
     for folder in folders:
-        info = meta.get(drive_folder_id(folder), {})
-        rows.append(
-            {
-                "folder": folder,
-                "link": drive_folder_link(folder, info),
-                "name": str(info.get("name") or ""),
-                "owner_name": str(info.get("owner_name") or ""),
-                "owner_email": str(info.get("owner_email") or ""),
-            }
-        )
+        folder_id = drive_folder_id(folder)
+        info = meta.get(folder_id, {})
+        row: dict[str, object] = {
+            "folder": folder,
+            "link": drive_folder_link(folder, info),
+            "name": str(info.get("name") or ""),
+            "owner_name": str(info.get("owner_name") or ""),
+            "owner_email": str(info.get("owner_email") or ""),
+        }
+        stat = (stats or {}).get(folder_id)
+        if stat:
+            row["count"] = stat.get("count")
+            row["oldest"] = stat.get("oldest")
+            row["newest"] = stat.get("newest")
+            row["conversion"] = stat.get("conversion")
+        rows.append(row)
     return rows

@@ -799,6 +799,43 @@ def test_the_page_carries_a_loading_spinner(indexed):
     assert "loadingBox(I18N.scanning)" in text
 
 
+def test_the_page_jumps_with_keys_and_floating_buttons(indexed):
+    """A tab's view scrolls inside itself (the body never does), so the
+    browser's own scroll keys -- which scroll the document -- did nothing.
+    The page must therefore scroll the active view on the scroll keys (Home
+    and End jump to an edge, PageUp/PageDown flip a screen, the arrows nudge
+    a few rows), and carry the floating buttons a phone (with no such keys)
+    taps instead."""
+    _status, body, _type = get(indexed.base + "/")
+    text = body.decode("utf-8")
+    # the floating cluster and its two buttons, with translated accessible
+    # names (the glyphs are inline SVG in currentColor)
+    assert 'id="scroll-fab"' in text
+    assert 'id="scroll-top"' in text
+    assert 'id="scroll-bottom"' in text
+    # every scroll key is handled: the edges, a screenful, and a nudge
+    assert 'key === "Home" || key === "End"' in text
+    assert 'key === "PageUp" || key === "PageDown"' in text
+    assert 'key === "ArrowUp" || key === "ArrowDown"' in text
+    # and a text field keeps its own cursor behaviour
+    assert 'tag === "INPUT"' in text
+    # the scrolling acts on the active view, not the document: the edges jump
+    # (smoothly), the page and arrow keys step from where the view is
+    assert "function activeScrollContainer(" in text
+    assert "view.scrollTo({ top:" in text
+    assert "view.scrollBy({" in text
+    assert "* view.clientHeight" in text
+    assert "SCROLL_ARROW_STEP" in text
+    # each button shows only in the direction that is available, and the pair
+    # only on a tab that scrolls at all
+    assert "function updateScrollFab(" in text
+    assert "#scroll-fab.shown { display: flex; }" in text
+    assert "#scroll-fab button.hidden { display: none; }" in text
+    # a list that loads after its tab opened grows the view with no scroll or
+    # resize to report it, so the scrollable views are watched for children
+    assert "new MutationObserver(updateScrollFab)" in text
+
+
 def test_the_state_poll_throttles_itself(indexed):
     """An overloaded frame answers /api/state slowly or not at all: the page
     keeps exactly one state request outstanding -- a tick that finds one in
@@ -1389,10 +1426,11 @@ def test_the_drive_source_card_is_folded_into_the_folder_rows(indexed):
 
 
 def test_several_drive_folders_keep_their_totals_on_the_source(indexed):
-    """A photo's recorded path is relative to its own configured root, so with
-    several folders the index cannot tell which folder a photo came from: the
-    rows stay free of per-folder numbers and the source's totals travel on as
-    ``drive_source`` for the section to show -- still out of the source list."""
+    """An index that has not attributed the photos to folders yet (no ``root:``
+    records -- this one predates the recording) cannot give per-folder numbers:
+    the rows stay free of them and the source's totals travel on as
+    ``drive_source`` for the section to fall back to -- still out of the source
+    list."""
     indexed.shares.configured["drive_folders"] = ["1AbCdEf", "2ZyXWv"]
     _status, body, _type = get(indexed.base + "/api/sources")
     data = json.loads(body)
@@ -1445,6 +1483,52 @@ def test_a_scanned_drive_folder_is_linked_and_named(tmp_path, monkeypatch):
             "owner_email": "alena@example.com",
         }
     ]
+
+
+def test_drive_folder_rows_carry_the_per_folder_count(tmp_path, monkeypatch):
+    """The engine records which configured folder every photo came from, so each
+    folder row carries its own count, date range and conversion progress -- the
+    per-folder numbers the Sources tab draws, like a local folder's card, rather
+    than the whole Drive source's totals on every folder."""
+    from webui.phrame_webui.sources import Sources
+
+    db = tmp_path / "photos.db"
+    with sqlite3.connect(db) as connection:
+        connection.executescript(INDEX_SCHEMA)
+        connection.execute(
+            "CREATE TABLE source_state ("
+            " source TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL,"
+            " PRIMARY KEY (source, key))"
+        )
+        connection.executemany(
+            "INSERT INTO photos VALUES ('Drive', ?, ?, 0, NULL, NULL)",
+            [
+                ("1AbCdEfGhIj_p1", "2019-07-08T09:00:00"),
+                ("1AbCdEfGhIj_p2", "2020-07-08T09:00:00"),
+                ("2ZyXWvAbCdE_p1", "2021-07-08T09:00:00"),
+            ],
+        )
+        connection.executemany(
+            "INSERT INTO source_state (source, key, value) VALUES ('Drive', ?, ?)",
+            [
+                ("root:1AbCdEfGhIj_p1", "1AbCdEfGhIj"),
+                ("root:1AbCdEfGhIj_p2", "1AbCdEfGhIj"),
+                ("root:2ZyXWvAbCdE_p1", "2ZyXWvAbCdE"),
+            ],
+        )
+    monkeypatch.setenv("PHRAME_EVENT_FOCUS", str(tmp_path / "focus.json"))
+    monkeypatch.setenv("PHRAME_EXCLUDED_EVENTS", str(tmp_path / "excluded.json"))
+    shares = FakeShares()
+    shares.configured["drive_folders"] = ["1AbCdEfGhIj", "2ZyXWvAbCdE"]
+    webui = WebUI(FakeSlideshow(), str(tmp_path / "photo.jpg"), None, None, Sources(db), shares)
+    rows = {row["folder"]: row for row in webui.sources_overview()["drive_folders"]}
+    assert rows["1AbCdEfGhIj"]["count"] == 2
+    assert rows["1AbCdEfGhIj"]["oldest"] == "2019-07-08T09:00:00"
+    assert rows["1AbCdEfGhIj"]["newest"] == "2020-07-08T09:00:00"
+    assert rows["2ZyXWvAbCdE"]["count"] == 1
+    assert rows["2ZyXWvAbCdE"]["oldest"] == "2021-07-08T09:00:00"
+    # no conversion_status table: the folder has a count but no bar
+    assert rows["1AbCdEfGhIj"]["conversion"] is None
 
 
 def test_a_configured_share_and_folder_are_one_row_each(tmp_path, monkeypatch):
@@ -1529,7 +1613,13 @@ def test_the_conversion_progress_folds_into_the_configured_row(tmp_path, monkeyp
     overview = webui.sources_overview()
     assert overview["sources"] == []  # the indexed row folded into the card
     attic = overview["shares"][0]
-    assert attic["conversion"] == {"total": 2, "converted": 1, "failed": 0, "running": True}
+    assert attic["conversion"] == {
+        "total": 2,
+        "converted": 1,
+        "failed": 0,
+        "running": True,
+        "queued": True,
+    }
 
 
 def test_the_page_draws_conversion_bars_and_keeps_them_moving(indexed):
@@ -1544,14 +1634,34 @@ def test_the_page_draws_conversion_bars_and_keeps_them_moving(indexed):
     assert "appendConversionBar(info, source.conversion)" in text  # indexed sources
     assert "appendConversionBar(info, share.conversion)" in text  # share cards
     assert "appendConversionBar(info, event.conversion)" in text  # event rows
-    assert "appendConversionBar(info, totals && totals.conversion)" in text  # drive cards
+    assert "appendConversionBar(info, shown && shown.conversion)" in text  # drive cards
     # the label comes from the bundle, and the CSS draws the track
     assert "I18N.converting" in text
     assert ".conv-track" in text
+    # the queued state: a group the watcher has not reached yet keeps a dimmed
+    # bar ("waiting") instead of none -- the newest-first queue can leave a
+    # newly added source waiting a long time (the 2027-01-02 Mamka case)
+    assert "I18N.queued" in text
+    assert "conv.running || conv.queued" in text
+    assert ".conv-track.queued .conv-fill" in text
     # the timer: started by the tab switch, quiet loads only, stopped on leaving
     assert "function conversionTimerStart" in text
     assert "conversionTimerStop();" in text
     assert "loadSources(true)" in text
+
+
+def test_the_page_gives_every_drive_folder_its_own_numbers(indexed):
+    """Each Drive folder card shows its own count and date range -- the index
+    attributes every photo to the folder it came from -- like a local folder's;
+    the Drive source's totals are only the fallback for an index that has not
+    attributed the photos to folders yet."""
+    _status, body, _type = get(indexed.base + "/")
+    text = body.decode("utf-8")
+    # the folder card prefers its own numbers, the source's only as a fallback
+    assert "const shown = hasTotals(row) ? row : totals" in text
+    # the section knows whether any folder was attributed, to decide on the
+    # shared totals line
+    assert "driveFolders.some(hasTotals)" in text
 
 
 @pytest.mark.parametrize(

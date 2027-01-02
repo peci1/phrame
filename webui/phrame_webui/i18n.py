@@ -78,6 +78,15 @@ _STRINGS: dict[str, dict[str, str]] = {
     # converts photos ahead of the slideshow, and the bar says how far it has
     # got through a source or an event it is converting right now
     "converting": {"cs": "Konvertuji {done} / {total}", "en": "Converting {done} / {total}"},
+    # the dimmed bar of a group the watcher has not reached yet: it converts
+    # newest first, so a newly added source of old photos waits in the queue --
+    # the bar says so instead of showing nothing at all
+    "queued": {"cs": "Čeká {done} / {total}", "en": "Waiting {done} / {total}"},
+    # the floating scroll controls: a tab's view scrolls inside itself and a
+    # phone has no Home/End key, so these buttons do the same jump. The label
+    # is the button's accessible name and tooltip (the glyph carries the rest)
+    "scroll_top": {"cs": "Na začátek", "en": "To the top"},
+    "scroll_bottom": {"cs": "Na konec", "en": "To the bottom"},
     # -- hiding an event: the choice outlives a reboot, unlike the focus --
     "hide_event": {"cs": "Skrýt", "en": "Hide"},
     "show_event": {"cs": "Zobrazit", "en": "Show"},

@@ -151,6 +151,20 @@ def test_the_events_order_toggle_is_translated():
     assert t("sort_newest", "en") == "Newest"
 
 
+def test_the_scroll_buttons_are_translated():
+    """The floating scroll controls name their jump in the reader's language --
+    the label is the button's accessible name and tooltip, and the page's I18N
+    bundle has to carry it or the buttons read as untranslated tokens."""
+    assert t("scroll_top") == "Na začátek"
+    assert t("scroll_bottom") == "Na konec"
+    assert t("scroll_top", "en") == "To the top"
+    assert t("scroll_bottom", "en") == "To the bottom"
+    for language in ("cs", "en"):
+        page = render_page(language)
+        assert t("scroll_top", language) in page
+        assert t("scroll_bottom", language) in page
+
+
 def test_czech_diacritics_survive():
     # the UI must render Czech accented characters, not mojibake
     assert t("previous") == "Předchozí"

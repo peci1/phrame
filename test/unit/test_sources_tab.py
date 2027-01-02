@@ -199,6 +199,115 @@ def test_an_index_without_the_state_table_still_opens(sources) -> None:
     assert "error" not in overview
 
 
+# -- how much each configured Drive folder holds ------------------------------
+# All Drive folders share the one ``Drive`` source, so the per-source query
+# cannot split them. The engine records the root folder every photo was listed
+# under (``root:<photo id>`` in ``source_state``), and the tab counts each
+# configured folder separately through it -- the per-folder count, date range
+# and conversion progress the folder cards show, like a local folder's.
+
+
+def _index_with_drive_roots(tmp_path, photos, conversions=()) -> Path:
+    """An index whose Drive photos are attributed to configured root folders.
+
+    ``photos`` is a list of ``(photo id, created, root folder id)`` -- the
+    ``root:`` records the engine stores; ``conversions`` is a list of
+    ``(photo id, status)`` rows for the watcher's ``conversion_status`` table
+    (all with a fresh ``updated``, so a pending photo reads as *running*).
+    """
+    from webui.phrame_webui.sources import TIME_FORMAT
+
+    path = tmp_path / "photos.db"
+    with sqlite3.connect(path) as connection:
+        # the watcher's table only when there is something to record: an index
+        # without it reports no conversion progress (``conversion: None``), the
+        # same graceful degradation the per-source bars have
+        connection.executescript(SCHEMA + (CONVERSION_SCHEMA if conversions else ""))
+        connection.execute(
+            "CREATE TABLE source_state ("
+            " source TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL,"
+            " PRIMARY KEY (source, key))"
+        )
+        connection.executemany(
+            "INSERT INTO photos (source, id, created, shown, event, signature)"
+            " VALUES ('Drive', ?, ?, 0, NULL, NULL)",
+            [(pid, created) for pid, created, _root in photos],
+        )
+        connection.executemany(
+            "INSERT INTO source_state (source, key, value) VALUES ('Drive', ?, ?)",
+            [(f"root:{pid}", root) for pid, _created, root in photos],
+        )
+        if conversions:
+            now = datetime.now().strftime(TIME_FORMAT)
+            created_by_id = {pid: created for pid, created, _root in photos}
+            connection.executemany(
+                "INSERT INTO conversion_status (source, id, created, status, signature,"
+                " updated, duration) VALUES ('Drive', ?, ?, ?, 'sig', ?, 1.0)",
+                [(pid, created_by_id[pid], status, now) for pid, status in conversions],
+            )
+    return path
+
+
+def test_each_drive_folder_counts_its_own_photos(tmp_path, monkeypatch) -> None:
+    """Every configured Drive folder gets its own count and date range, not the
+    source's whole-library totals: the index records which folder each photo
+    came from, so the cards can show per-folder numbers like local folders."""
+    path = _index_with_drive_roots(
+        tmp_path,
+        [
+            ("d1", "2021-05-02T10:00:00", "folder-a"),
+            ("d2", "2021-06-02T10:00:00", "folder-a"),
+            ("d3", "2020-01-01T08:00:00", "folder-b"),
+        ],
+    )
+    overview = sources_for(path, tmp_path, monkeypatch).overview()
+    assert overview["drive_root_stats"] == {
+        "folder-a": {
+            "count": 2,
+            "oldest": "2021-05-02T10:00:00",
+            "newest": "2021-06-02T10:00:00",
+            "conversion": None,
+        },
+        "folder-b": {
+            "count": 1,
+            "oldest": "2020-01-01T08:00:00",
+            "newest": "2020-01-01T08:00:00",
+            "conversion": None,
+        },
+    }
+
+
+def test_each_drive_folder_reports_the_watcher_progress(tmp_path, monkeypatch) -> None:
+    """The conversion bar is per folder too: the folder's kept photos and the
+    watcher's records join through the same ``root:`` attribution."""
+    path = _index_with_drive_roots(
+        tmp_path,
+        [
+            ("d1", "2021-05-02T10:00:00", "folder-a"),
+            ("d2", "2021-06-02T10:00:00", "folder-a"),
+            ("d3", "2020-01-01T08:00:00", "folder-a"),
+        ],
+        conversions=[("d1", "converted"), ("d2", "converted")],
+    )
+    overview = sources_for(path, tmp_path, monkeypatch).overview()
+    assert overview["drive_root_stats"]["folder-a"]["conversion"] == {
+        "total": 3,
+        "converted": 2,
+        "failed": 0,
+        "running": True,
+        "queued": True,
+    }
+
+
+def test_an_unattributed_index_has_no_per_folder_counts(tmp_path, monkeypatch) -> None:
+    """An index the engine has not attributed to folders yet (no ``root:``
+    records -- one predating the recording) yields no per-folder stats; the tab
+    falls back to the Drive source's totals rather than showing nothing."""
+    path = _index_with_drive_meta(tmp_path, [("Drive", "meta:1AbCdEf", {"name": "Cesta"})])
+    overview = sources_for(path, tmp_path, monkeypatch).overview()
+    assert overview["drive_root_stats"] == {}
+
+
 def test_a_duplicate_is_counted_once(tmp_path, monkeypatch) -> None:
     """The same picture indexed from two sources is one photo, not two: the tab
     counts the kept copy only, so the event counts add up to the library's real
@@ -267,8 +376,10 @@ def make_converting_index(path: Path, records, now=None) -> Path:
         connection.executemany(
             "INSERT INTO conversion_status (source, id, created, status, signature,"
             " updated, duration) VALUES (?, ?, ?, ?, 'sig', ?, 1.0)",
-            [(source, ident, created, status, now if updated is None else updated)
-             for source, ident, created, status, updated in records],
+            [
+                (source, ident, created, status, now if updated is None else updated)
+                for source, ident, created, status, updated in records
+            ],
         )
     return path
 
@@ -306,23 +417,34 @@ def sources_for(path, tmp_path, monkeypatch):
 def test_a_converting_source_reports_its_progress(converting, tmp_path, monkeypatch) -> None:
     overview = sources_for(converting, tmp_path, monkeypatch).overview()
     local = next(s for s in overview["sources"] if s["name"] == "Local")
-    assert local["conversion"] == {"total": 4, "converted": 2, "failed": 0, "running": True}
+    assert local["conversion"] == {
+        "total": 4,
+        "converted": 2,
+        "failed": 0,
+        "running": True,
+        "queued": True,
+    }
 
 
-def test_a_source_whose_only_photo_failed_is_not_running(
-    converting, tmp_path, monkeypatch
-) -> None:
+def test_a_source_whose_only_photo_failed_is_not_running(converting, tmp_path, monkeypatch) -> None:
     """A failure is settled for the bar: a group with nothing left to convert
     shows no progress, even though its most recent record is fresh."""
     overview = sources_for(converting, tmp_path, monkeypatch).overview()
     drive = next(s for s in overview["sources"] if s["name"] == "Drive")
-    assert drive["conversion"] == {"total": 1, "converted": 0, "failed": 1, "running": False}
+    assert drive["conversion"] == {
+        "total": 1,
+        "converted": 0,
+        "failed": 1,
+        "running": False,
+        "queued": False,
+    }
 
 
-def test_the_bar_is_off_when_the_records_are_stale(tmp_path, monkeypatch) -> None:
+def test_stale_records_leave_a_dimmed_bar(tmp_path, monkeypatch) -> None:
     """The watcher stopped an hour ago: the progress it made stays on record
-    but nothing runs, so no bar -- the freshness window is the difference
-    between "converting now" and "half converted"."""
+    but nothing runs, so the lit bar is off -- yet photos are still pending,
+    so the group reads as queued and its bar stays on, dimmed. The freshness
+    window is the difference between "converting now" and "waiting"."""
     from webui.phrame_webui.sources import TIME_FORMAT
 
     stale = (datetime.now() - timedelta(hours=1)).strftime(TIME_FORMAT)
@@ -337,7 +459,21 @@ def test_the_bar_is_off_when_the_records_are_stale(tmp_path, monkeypatch) -> Non
     overview = sources_for(path, tmp_path, monkeypatch).overview()
     local = next(s for s in overview["sources"] if s["name"] == "Local")
     assert local["conversion"]["running"] is False
+    assert local["conversion"]["queued"] is True
     assert local["conversion"]["converted"] == 2
+
+
+def test_a_source_the_watcher_has_not_reached_reads_as_queued(tmp_path, monkeypatch) -> None:
+    """The 2027-01-02 Mamka case: the share is indexed but the watcher converts
+    newest first, so its photos sit at the end of the queue with no conversion
+    records at all. The bar must still show -- dimmed, "waiting" -- instead of
+    the tab saying nothing about a source with photos to convert."""
+    path = make_converting_index(tmp_path / "queued.db", [])
+    overview = sources_for(path, tmp_path, monkeypatch).overview()
+    local = next(s for s in overview["sources"] if s["name"] == "Local")
+    assert local["conversion"]["running"] is False
+    assert local["conversion"]["queued"] is True
+    assert local["conversion"]["converted"] == 0
 
 
 def test_the_bar_is_off_when_everything_is_converted(tmp_path, monkeypatch) -> None:
@@ -346,16 +482,57 @@ def test_the_bar_is_off_when_everything_is_converted(tmp_path, monkeypatch) -> N
     now = datetime.now().strftime(TIME_FORMAT)
     path = make_converting_index(
         tmp_path / "done.db",
-        [
-            ("Local", row[1], row[2], "converted", now)
-            for row in ROWS
-            if row[0] == "Local"
-        ],
+        [("Local", row[1], row[2], "converted", now) for row in ROWS if row[0] == "Local"],
     )
     overview = sources_for(path, tmp_path, monkeypatch).overview()
     local = next(s for s in overview["sources"] if s["name"] == "Local")
     assert local["conversion"]["running"] is False
+    assert local["conversion"]["queued"] is False
     assert local["conversion"]["converted"] == local["conversion"]["total"]
+
+
+def test_a_lost_duplicate_does_not_hold_the_bars_open(tmp_path, monkeypatch) -> None:
+    """The 2027-01-02 frame case: the family folders are shared both locally
+    and in the cloud, so every Local photo is a signature duplicate of a Drive
+    one and the watcher never converts the Local copy. Counting it would keep
+    Local's bar open forever -- the progress reads the kept copies only, like
+    the event totals do."""
+    from webui.phrame_webui.sources import TIME_FORMAT
+
+    now = datetime.now().strftime(TIME_FORMAT)
+    path = tmp_path / "dedup.db"
+    with sqlite3.connect(path) as connection:
+        connection.executescript(SCHEMA + CONVERSION_SCHEMA)
+        connection.executemany(
+            "INSERT INTO photos (source, id, created, shown, event, signature)"
+            " VALUES (?, ?, ?, 0, ?, ?)",
+            [
+                # the Drive copy wins the dedup (its source name sorts first),
+                # so the Local row is the lost duplicate
+                ("Drive", "d1", "2021-05-02T10:00:00", "Martin", "sig-shared"),
+                ("Local", "/p/Martin/a.jpg", "2021-05-02T10:00:00", "Martin", "sig-shared"),
+            ],
+        )
+        connection.execute(
+            "INSERT INTO conversion_status (source, id, created, status, signature,"
+            " updated, duration) VALUES ('Drive', 'd1', '2021-05-02T10:00:00',"
+            " 'converted', 'sig', ?, 1.0)",
+            (now,),
+        )
+    overview = sources_for(path, tmp_path, monkeypatch).overview()
+    by_name = {source["name"]: source for source in overview["sources"]}
+    # Local holds only the lost duplicate: no kept copy, no conversion row,
+    # no bar -- the raw source count still says the collection holds a file
+    assert by_name["Local"]["conversion"] is None
+    assert by_name["Local"]["count"] == 1
+    # Drive's one kept copy is converted: settled, no bar
+    assert by_name["Drive"]["conversion"] == {
+        "total": 1,
+        "converted": 1,
+        "failed": 0,
+        "running": False,
+        "queued": False,
+    }
 
 
 def test_a_record_made_under_an_older_file_does_not_count(tmp_path, monkeypatch) -> None:
@@ -387,9 +564,19 @@ def test_an_event_carries_the_progress_of_its_kept_photos(
     record at all."""
     overview = sources_for(converting, tmp_path, monkeypatch).overview()
     events = {event["name"]: event["conversion"] for event in overview["events"]}
-    assert events[""] == {"total": 2, "converted": 0, "failed": 1, "running": True}
+    assert events[""] == {
+        "total": 2,
+        "converted": 0,
+        "failed": 1,
+        "running": True,
+        "queued": True,
+    }
     assert events["Martin"]["running"] is False
+    assert events["Martin"]["queued"] is False
+    # Jitka was never touched: nothing runs, but its photos are pending, so
+    # the event reads as queued (a dimmed bar) rather than silently absent
     assert events["Jitka"]["running"] is False
+    assert events["Jitka"]["queued"] is True
     assert events["Jitka"]["converted"] == 0
 
 
